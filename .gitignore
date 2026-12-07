@@ -55,3 +55,4 @@ functions/.env
 *.bak
 *.orig
 lib/modules/memco_income_tax_calculator 2/
+functions/.secret.local

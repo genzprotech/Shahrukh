@@ -10,7 +10,6 @@ import 'package:QUIK/core/theme/app_theme.dart';
 import 'package:QUIK/modules/notifications/screen_notification_center.dart';
 import 'package:QUIK/modules/settings/screen_company_profile_bank_settings.dart';
 import 'package:QUIK/modules/settings/letterhead_settings_screen.dart';
-import 'package:QUIK/modules/settings/screen_email_settings.dart';
 
 enum _SettingsSection { personal, workspace, access, integration, system, danger }
 
@@ -908,19 +907,6 @@ class _ScreenSettingsHomeState extends State<ScreenSettingsHome> {
       title: 'Integrations & Configuration',
       subtitle: 'Manage external setups, business communications, and APIs.',
       children: [
-        _ActionTile(
-          title: 'Email',
-          subtitle: 'Configure SMTP providers, connected email accounts, and core templates.',
-          icon: Icons.email_outlined,
-          enabled: isAdminOrManager,
-          onTap: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => ScreenEmailSettings(companyId: widget.companyId),
-              ),
-            );
-          },
-        ),
       ],
     );
   }
