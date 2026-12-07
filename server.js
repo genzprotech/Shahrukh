@@ -1,3 +1,5 @@
+require("dotenv").config({path: process.env.ENV_FILE || ".env.local"});
+
 const express = require("express");
 const path = require("path");
 const admin = require("firebase-admin");
@@ -17,6 +19,20 @@ const graph = new MicrosoftGraphService({db});
 const app = express();
 
 app.disable("x-powered-by");
+app.use((req, res, next) => {
+  const origin = req.get("origin");
+  const isLocal = process.env.APP_ENV === "local";
+  const configuredOrigin = stringValue(process.env.ERP_PUBLIC_ORIGIN) || "https://erp.memcoin.com";
+  const localOrigin = isLocal && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin || "");
+  if (origin && (origin === configuredOrigin || localOrigin)) {
+    res.set("Access-Control-Allow-Origin", origin);
+    res.set("Vary", "Origin");
+    res.set("Access-Control-Allow-Headers", "Authorization, Content-Type");
+    res.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  }
+  if (req.method === "OPTIONS") return res.sendStatus(204);
+  next();
+});
 app.use(express.json({limit: "12mb"}));
 
 function asyncRoute(handler) {
@@ -138,7 +154,7 @@ app.use((req, res) => res.sendFile(path.join(__dirname, "build/web", "index.html
 app.use((error, req, res, next) => {
   console.error("API request failed", {path: req.path, message: error.message, code: error.code});
   if (res.headersSent) return next(error);
-  const status = error.status || (error.code === "RECONNECT_REQUIRED" ? 409 : error.code === "EXTERNAL_EMAIL_DISABLED" ? 403 : 500);
+  const status = error.status || (error.code === "EMAIL_NOT_CONFIGURED" ? 503 : error.code === "RECONNECT_REQUIRED" ? 409 : error.code === "EXTERNAL_EMAIL_DISABLED" ? 403 : 500);
   res.status(status).json({error: error.message, code: error.code || "REQUEST_FAILED"});
 });
 

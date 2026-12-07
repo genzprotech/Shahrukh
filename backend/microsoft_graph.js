@@ -54,6 +54,17 @@ class MicrosoftGraphService {
     return `https://login.microsoftonline.com/${encodeURIComponent(this.tenantId)}/oauth2/v2.0`;
   }
 
+  configurationIssues() {
+    const issues = [];
+    if (!this.clientSecret) issues.push("MICROSOFT_CLIENT_SECRET");
+    try {
+      encryptionKey(this.encryptionKey);
+    } catch (_) {
+      issues.push("MICROSOFT_TOKEN_ENCRYPTION_KEY");
+    }
+    return issues;
+  }
+
   stateRef(stateHash) {
     return this.db.collection("server_secrets").doc("microsoft_oauth").collection("states").doc(stateHash);
   }
@@ -63,6 +74,10 @@ class MicrosoftGraphService {
   }
 
   async createAuthorization({uid, companyId}) {
+    const issues = this.configurationIssues();
+    if (issues.length) {
+      throw Object.assign(new Error(`Microsoft email configuration is incomplete: ${issues.join(", ")}`), {code: "EMAIL_NOT_CONFIGURED"});
+    }
     required(this.clientSecret, "MICROSOFT_CLIENT_SECRET");
     const state = base64Url(crypto.randomBytes(32));
     const verifier = base64Url(crypto.randomBytes(64));
@@ -216,10 +231,12 @@ class MicrosoftGraphService {
   }
 
   async status(companyId) {
+    const issues = this.configurationIssues();
+    if (issues.length) return {connected: false, requiresReconnect: false, mailbox: this.sender, configured: false, configurationIssues: issues};
     const snapshot = await this.connectionRef(companyId).get();
-    if (!snapshot.exists) return {connected: false, requiresReconnect: false, mailbox: this.sender};
+    if (!snapshot.exists) return {connected: false, requiresReconnect: false, mailbox: this.sender, configured: true};
     const data = snapshot.data();
-    return {connected: data.status === "connected" && data.requiresReconnect !== true, requiresReconnect: data.requiresReconnect === true, mailbox: data.mailbox || this.sender, connectedAt: data.connectedAt || null};
+    return {connected: data.status === "connected" && data.requiresReconnect !== true, requiresReconnect: data.requiresReconnect === true, mailbox: data.mailbox || this.sender, connectedAt: data.connectedAt || null, configured: true};
   }
 }
 

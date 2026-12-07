@@ -59,6 +59,18 @@ test("AES-GCM token encryption round-trips without storing plaintext", () => {
   assert.deepEqual(decryptJson(encrypted, key), {access_token: "private-token"});
 });
 
+test("missing local secrets are reported by name without exposing values", async () => {
+  const service = new MicrosoftGraphService({db: new FakeDb(), config: {}});
+  assert.deepEqual(service.configurationIssues(), [
+    "MICROSOFT_CLIENT_SECRET",
+    "MICROSOFT_TOKEN_ENCRYPTION_KEY",
+  ]);
+  await assert.rejects(
+    service.createAuthorization({uid: "user-1", companyId: "company-1"}),
+    /Microsoft email configuration is incomplete/,
+  );
+});
+
 test("authorization URL uses delegated scopes, state, and PKCE", async () => {
   const db = new FakeDb();
   const service = new MicrosoftGraphService({db, config});

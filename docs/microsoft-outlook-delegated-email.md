@@ -32,3 +32,12 @@ Keep `MICROSOFT_EMAIL_ALLOW_EXTERNAL=false` for initial deployment. Do not expos
 6. Only then change `MICROSOFT_EMAIL_ALLOW_EXTERNAL=true` and redeploy. The backend also verifies that a successful internal test was recorded before accepting an external recipient.
 
 If Microsoft revokes or expires the refresh token, the status changes to reconnect-required and sending is blocked until Outlook is connected again.
+
+## Local development
+
+1. In Entra Authentication, add the Web redirect URI `http://localhost:5000/api/auth/microsoft/callback`. Keep the production URI as a separate entry.
+2. Copy `.env.local.example` to `.env.local` and fill the secret values locally. The local file is ignored by Git.
+3. Run `npm install`, followed by `npm run start:local`.
+4. Run Flutter with `flutter run -d chrome --dart-define=ERP_API_BASE_URL=http://localhost:5000`.
+
+Localhost cross-origin requests are accepted only when `APP_ENV=local`. Production continues to accept only `ERP_PUBLIC_ORIGIN`. The backend status response reports missing configuration variable names but never their values.

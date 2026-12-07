@@ -5,9 +5,12 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "start:local": "cross-env APP_ENV=local ENV_FILE=.env.local node server.js",
     "test": "node --test test_backend/*.test.js"
   },
   "dependencies": {
+    "cross-env": "^7.0.3",
+    "dotenv": "^16.4.7",
     "express": "^4.18.2",
     "firebase-admin": "^12.6.0"
   }

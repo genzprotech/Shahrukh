@@ -48,6 +48,7 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
   bool _microsoftConnected = false;
   bool _microsoftRequiresReconnect = false;
   String _microsoftMailbox = 'memcosarfaraz@memcoin.com';
+  String? _microsoftConfigurationError;
 
   CollectionReference<Map<String, dynamic>> get _providersCollection {
     return _firestore
@@ -771,6 +772,8 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
     final statusColor = _microsoftConnected ? zSuccess : Colors.orange.shade800;
     final status = _microsoftStatusLoading
         ? 'Checking connection...'
+        : _microsoftConfigurationError != null
+            ? _microsoftConfigurationError!
         : _microsoftConnected
             ? 'Connected as $_microsoftMailbox'
             : _microsoftRequiresReconnect
@@ -806,7 +809,9 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
           ),
           const SizedBox(width: 6),
           FilledButton.icon(
-            onPressed: _microsoftConnecting ? null : _connectMicrosoftOutlook,
+            onPressed: _microsoftConnecting || _microsoftConfigurationError != null
+                ? null
+                : _connectMicrosoftOutlook,
             icon: _microsoftConnecting
                 ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                 : const Icon(Icons.link_rounded, size: 18),
@@ -827,6 +832,10 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
         _microsoftConnected = status['connected'] == true;
         _microsoftRequiresReconnect = status['requiresReconnect'] == true;
         _microsoftMailbox = status['mailbox']?.toString() ?? _microsoftMailbox;
+        final issues = status['configurationIssues'];
+        _microsoftConfigurationError = status['configured'] == false && issues is List
+            ? 'Backend configuration missing: ${issues.join(', ')}'
+            : null;
       });
     } catch (error) {
       if (mounted) _showSnackBar(error.toString(), Colors.red);
