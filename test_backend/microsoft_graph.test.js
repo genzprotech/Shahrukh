@@ -160,3 +160,27 @@ test("sendMail posts PDF attachments only to the delegated /me endpoint", async 
   assert.equal(payload.message.attachments[0].name, "quotation.pdf");
   assert.equal(payload.message.attachments[0].contentBytes, "cGRm");
 });
+
+test("threaded offers keep an immutable ID and reminders only reply with text", async () => {
+  const requests = [];
+  const service = new MicrosoftGraphService({db: new FakeDb(), config, fetchImpl: async (url, options) => {
+    requests.push({url, ...options});
+    return url.endsWith("/me/messages") ? response(201, {id: "offer/id"}) : response(202);
+  }});
+  service.getAccessToken = async () => "access";
+  const to = "accounts@memcoin.com";
+  const id = await service.sendMail("company-1", {
+    to, subject: "Offer", body: "Attached", attachments: [{filename: "catalog.pdf", contentBase64: "cGRm"}],
+  }, {trackThread: true});
+  assert.equal(id, "offer/id");
+  assert.equal(requests[0].headers.Prefer, 'IdType="ImmutableId"');
+  assert.equal(JSON.parse(requests[0].body).attachments.length, 1);
+  assert.match(requests[1].url, /offer%2Fid\/send$/);
+  await service.replyToOffer("company-1", id, to, "Checking in", async () => null);
+  assert.match(requests[2].url, /offer%2Fid\/reply$/);
+  assert.deepEqual(JSON.parse(requests[2].body), {comment: "Checking in", message: {
+    toRecipients: [{emailAddress: {address: to}}], ccRecipients: [], bccRecipients: [],
+  }});
+  await service.replyToOffer("company-1", id, to, "Skip", async () => "sales_order_recorded");
+  assert.equal(requests.length, 3);
+});

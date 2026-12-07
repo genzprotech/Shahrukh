@@ -371,33 +371,45 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
       text:
           'Dear ${(data['contactPerson'] ?? data['clientName'] ?? '').toString()},\n\nPlease find the quotation attached for your review.\n\nRegards,',
     );
-    final safeData = Map<String, dynamic>.from(data);
-    final rawItems = safeData['items'] is List
-        ? safeData['items'] as List
-        : const [];
-    final items = rawItems
-        .map(
-          (item) =>
-              QuotationLineItem.fromMap(Map<String, dynamic>.from(item as Map)),
-        )
-        .toList();
-    final pdfBytes = await QuotationPdfGenerator.buildPdf(
-      PdfPageFormat.a4,
-      safeData,
-      items,
-    );
-    final attachments = <Map<String, dynamic>>[
-      {
-        'filename':
-            '${safeData['quoteNumber'] ?? safeData['quotationNumber'] ?? 'quotation'}.pdf',
-        'contentBase64': QuotationMailService.encodeAttachment(pdfBytes),
-        'size': pdfBytes.length,
-        'isQuotation': true,
-      },
-    ];
-    var showCcBcc = false;
-    var sending = false;
     try {
+      final companyId = _companyId;
+      if (companyId == null) throw StateError('Workspace missing.');
+      final safeData = Map<String, dynamic>.from(data);
+      final rawItems = safeData['items'] is List
+          ? safeData['items'] as List
+          : const [];
+      final items = rawItems
+          .map(
+            (item) => QuotationLineItem.fromMap(
+              Map<String, dynamic>.from(item as Map),
+            ),
+          )
+          .toList();
+      final pdfBytes = await QuotationPdfGenerator.buildPdf(
+        PdfPageFormat.a4,
+        safeData,
+        items,
+      );
+      final attachments = <Map<String, dynamic>>[
+        {
+          'filename':
+              '${safeData['quoteNumber'] ?? safeData['quotationNumber'] ?? 'quotation'}.pdf',
+          'contentBase64': QuotationMailService.encodeAttachment(pdfBytes),
+          'size': pdfBytes.length,
+          'isQuotation': true,
+        },
+      ];
+      attachments.addAll(
+        await QuotationMailService.loadCatalogueAttachments(
+          companyId: companyId,
+          items: rawItems.whereType<Map>().map(Map<String, dynamic>.from),
+          quotationBytes:
+              (attachments.first['contentBase64'] as String).length * 3 ~/ 4,
+        ),
+      );
+      if (!mounted) return;
+      var showCcBcc = false;
+      var sending = false;
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
@@ -499,12 +511,15 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                             0,
                             (sum, file) => sum + file.size,
                           );
-                          if (total + addedBytes > 8 * 1024 * 1024) {
+                          if (total + addedBytes >
+                                  QuotationMailService.maxAttachmentBytes ||
+                              attachments.length + selected.length >
+                                  QuotationMailService.maxAttachments) {
                             if (context.mounted)
                               ScaffoldMessenger.of(this.context).showSnackBar(
                                 const SnackBar(
                                   content: Text(
-                                    'Attachments must be 8 MB or less in total.',
+                                    'Use up to 10 attachments and 8 MB total.',
                                   ),
                                 ),
                               );
@@ -588,23 +603,24 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                           final companyId = _companyId;
                           if (companyId == null)
                             throw StateError('Workspace missing.');
-                          final result = await MicrosoftEmailApi().sendQuotation(
-                            companyId: companyId,
-                            quotationId: quotationId,
-                            to: to,
-                            cc: ccController.text.trim(),
-                            bcc: bccController.text.trim(),
-                            subject: subjectController.text.trim(),
-                            body: bodyController.text,
-                            attachments: attachments
-                                .map(
-                                  (item) => <String, dynamic>{
-                                    'filename': item['filename'],
-                                    'contentBase64': item['contentBase64'],
-                                  },
-                                )
-                                .toList(),
-                          );
+                          final result = await MicrosoftEmailApi()
+                              .sendQuotation(
+                                companyId: companyId,
+                                quotationId: quotationId,
+                                to: to,
+                                cc: ccController.text.trim(),
+                                bcc: bccController.text.trim(),
+                                subject: subjectController.text.trim(),
+                                body: bodyController.text,
+                                attachments: attachments
+                                    .map(
+                                      (item) => <String, dynamic>{
+                                        'filename': item['filename'],
+                                        'contentBase64': item['contentBase64'],
+                                      },
+                                    )
+                                    .toList(),
+                              );
                           if (result['ok'] != true)
                             throw StateError(
                               'Email provider did not accept the message.',
@@ -613,9 +629,12 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                             Navigator.pop(dialogContext);
                           if (mounted)
                             ScaffoldMessenger.of(this.context).showSnackBar(
-                              const SnackBar(
+                              SnackBar(
                                 content: Text(
-                                  'Quotation email sent successfully.',
+                                  result['reminderWarning']?.toString() ??
+                                      (result['remindersScheduled'] == true
+                                          ? 'Quotation sent. Follow-up reminders scheduled.'
+                                          : 'Quotation email sent successfully.'),
                                 ),
                               ),
                             );
@@ -651,6 +670,12 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
           ),
         ),
       );
+    } catch (error) {
+      if (mounted)
+        _showSnack(
+          'Could not prepare quotation attachments: $error',
+          isError: true,
+        );
     } finally {
       toController.dispose();
       ccController.dispose();

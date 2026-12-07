@@ -2968,6 +2968,9 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
         'status': 'Converted',
         'convertedToSalesOrder': true,
         'convertedToSalesOrderId': soRef.id,
+        'remindersStopped': true,
+        'reminderStopReason': 'sales_order_recorded',
+        'nextReminderAt': null,
         'convertedAt': FieldValue.serverTimestamp(),
         'convertedBy': _currentUserUid,
         'lastEditedAt': FieldValue.serverTimestamp(),
@@ -3143,10 +3146,46 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
   }
 
   Future<void> _openQuotationEmailDrawer() async {
-    if (widget.quotationId == null || _companyId == null) {
+    final companyId = _companyId;
+    final quotationId = widget.quotationId;
+    if (quotationId == null || companyId == null) {
       _showSnack('Save the quotation before sending email.', isError: true);
       return;
     }
+    final List<Map<String, dynamic>> attachments;
+    try {
+      final data = _buildPreviewData();
+      final items = _items
+          .where((item) => _itemExtras[item.id]?['isIncluded'] != false)
+          .map((item) => item.toMap()..addAll(_itemExtras[item.id] ?? {}))
+          .toList();
+      final pdf = await QuotationPdfGenerator.buildPdf(
+        PdfPageFormat.a4,
+        data,
+        items.map(QuotationLineItem.fromMap).toList(),
+      );
+      final encodedPdf = QuotationMailService.encodeAttachment(pdf);
+      attachments = [
+        {
+          'filename': '${data['quoteNumber'] ?? 'quotation'}.pdf',
+          'contentBase64': encodedPdf,
+        },
+        ...await QuotationMailService.loadCatalogueAttachments(
+          companyId: companyId,
+          items: items,
+          quotationBytes: encodedPdf.length * 3 ~/ 4,
+        ),
+      ];
+    } catch (error) {
+      if (mounted)
+        _showSnack(
+          'Could not prepare quotation attachments: $error',
+          isError: true,
+        );
+      return;
+    }
+    if (!mounted) return;
+    var sending = false;
     _mailToController.text = _emailController.text.trim().isNotEmpty
         ? _emailController.text.trim()
         : _contactEmailSnapshot;
@@ -3186,7 +3225,9 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
                             ),
                           ),
                           IconButton(
-                            onPressed: () => Navigator.pop(context),
+                            onPressed: sending
+                                ? null
+                                : () => Navigator.pop(context),
                             icon: const Icon(Icons.close),
                           ),
                         ],
@@ -3232,14 +3273,46 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
                         ),
                       ),
                       const SizedBox(height: 12),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 120),
+                        child: ListView(
+                          shrinkWrap: true,
+                          children: [
+                            for (final attachment in attachments)
+                              ListTile(
+                                dense: true,
+                                leading: const Icon(Icons.attach_file),
+                                title: Text(attachment['filename'].toString()),
+                              ),
+                          ],
+                        ),
+                      ),
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton.icon(
-                          onPressed: () async {
-                            setDrawerState(() {});
-                            await _sendQuotationEmail();
-                            if (context.mounted) Navigator.pop(context);
-                          },
+                          onPressed: sending
+                              ? null
+                              : () async {
+                                  setDrawerState(() => sending = true);
+                                  try {
+                                    final sent = await _sendQuotationEmail(
+                                      companyId,
+                                      quotationId,
+                                      attachments,
+                                    );
+                                    if (sent && context.mounted)
+                                      Navigator.pop(context);
+                                  } catch (error) {
+                                    if (mounted)
+                                      _showSnack(
+                                        'Email could not be sent: $error',
+                                        isError: true,
+                                      );
+                                  } finally {
+                                    if (context.mounted)
+                                      setDrawerState(() => sending = false);
+                                  }
+                                },
                           icon: const Icon(Icons.send),
                           label: const Text('Send Email'),
                         ),
@@ -3255,32 +3328,15 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
     );
   }
 
-  Future<void> _sendQuotationEmail() async {
+  Future<bool> _sendQuotationEmail(
+    String companyId,
+    String quotationId,
+    List<Map<String, dynamic>> attachments,
+  ) async {
     final to = _mailToController.text.trim();
     if (to.isEmpty || !to.contains('@')) {
       _showSnack('Enter a valid recipient email.', isError: true);
-      return;
-    }
-    final safeData = Map<String, dynamic>.from(_buildPreviewData());
-    final safeItems = _items
-        .where((e) => _itemExtras[e.id]?['isIncluded'] != false)
-        .map(
-          (e) => QuotationLineItem.fromMap(
-            Map<String, dynamic>.from(
-              e.toMap()..addAll(_itemExtras[e.id] ?? {}),
-            ),
-          ),
-        )
-        .toList();
-    final Uint8List pdfBytes = await QuotationPdfGenerator.buildPdf(
-      PdfPageFormat.a4,
-      safeData,
-      safeItems,
-    );
-    final companyId = _companyId;
-    final quotationId = widget.quotationId;
-    if (companyId == null || quotationId == null) {
-      throw StateError('Save the quotation before sending email.');
+      return false;
     }
     final result = await MicrosoftEmailApi().sendQuotation(
       companyId: companyId,
@@ -3290,17 +3346,20 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
       bcc: '',
       subject: _mailSubjectController.text.trim(),
       body: _mailBodyController.text,
-      attachments: [
-        {
-          'filename': '${safeData['quoteNumber'] ?? 'quotation'}.pdf',
-          'contentBase64': QuotationMailService.encodeAttachment(pdfBytes),
-        },
-      ],
+      attachments: attachments,
     );
     if (result['ok'] != true) {
       throw StateError('Email provider did not accept the message.');
     }
-    _showSnack('Quotation email sent successfully.');
+    if (mounted) {
+      _showSnack(
+        result['reminderWarning']?.toString() ??
+            (result['remindersScheduled'] == true
+                ? 'Quotation sent. Follow-up reminders scheduled.'
+                : 'Quotation email sent successfully.'),
+      );
+    }
+    return true;
   }
 
   Future<void> _stopQuotationReminders() async {

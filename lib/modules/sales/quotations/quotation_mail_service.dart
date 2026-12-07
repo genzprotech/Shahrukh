@@ -3,10 +3,13 @@ import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:http/http.dart' as http;
 
 /// Persistence contract shared by the quotation email UI and the backend worker.
 class QuotationMailService {
+  static const maxAttachments = 10;
+  static const maxAttachmentBytes = 8 * 1024 * 1024;
   static const int reminderIntervalDays = 3;
   static const int reminderPeriodDays = 30;
 
@@ -26,6 +29,100 @@ class QuotationMailService {
       !now.isAfter(sentAt.add(const Duration(days: reminderPeriodDays)));
 
   static String encodeAttachment(Uint8List bytes) => base64Encode(bytes);
+
+  static Future<List<Map<String, dynamic>>> loadCatalogueAttachments({
+    required String companyId,
+    required Iterable<Map<String, dynamic>> items,
+    required int quotationBytes,
+  }) async {
+    final storage = FirebaseStorage.instance;
+    final products = FirebaseFirestore.instance
+        .collection('companies')
+        .doc(companyId)
+        .collection('products');
+    final checkedProducts = <String>{};
+    final seenPaths = <String>{};
+    final attachments = <Map<String, dynamic>>[];
+    var totalBytes = quotationBytes;
+    for (final item in items) {
+      if (item['isIncluded'] == false) continue;
+      var catalogues = _catalogues(item);
+      final productId = (item['productId'] ?? '').toString().trim();
+      if (catalogues.isEmpty &&
+          productId.isNotEmpty &&
+          !productId.contains('/') &&
+          checkedProducts.add(productId)) {
+        catalogues = _catalogues(
+          (await products.doc(productId).get()).data() ?? {},
+        );
+      }
+      for (final catalogue in catalogues) {
+        final url = Uri.tryParse((catalogue['url'] ?? '').toString());
+        final segments = url?.pathSegments ?? const <String>[];
+        final path = switch (url?.scheme) {
+          'gs' when url!.host == storage.bucket => segments.join('/'),
+          'https' || 'http'
+              when segments.length == 5 &&
+                  segments[0] == 'v0' &&
+                  segments[1] == 'b' &&
+                  segments[2] == storage.bucket &&
+                  segments[3] == 'o' =>
+            segments[4],
+          _ => '',
+        };
+        final filename = (catalogue['name'] ?? '').toString().trim();
+        if (!path.startsWith('companies/$companyId/products/catalogs/')) {
+          throw StateError(
+            'Catalogue ${filename.isEmpty ? 'file' : filename} has an invalid storage location.',
+          );
+        }
+        if (!seenPaths.add(path)) continue;
+        final remaining = maxAttachmentBytes - totalBytes;
+        if (attachments.length >= maxAttachments - 1 || remaining <= 0) {
+          throw StateError(
+            'The quotation and catalogues must fit within 10 files and 8 MB total.',
+          );
+        }
+        final ref = storage.ref(path);
+        final bytes = await ref
+            .getData(remaining)
+            .timeout(const Duration(seconds: 30));
+        if (bytes == null || bytes.isEmpty) {
+          throw StateError(
+            'Catalogue ${filename.isEmpty ? ref.name : filename} could not be read.',
+          );
+        }
+        // Match the backend's base64 size estimate, including padding.
+        final encoded = encodeAttachment(bytes);
+        totalBytes += encoded.length * 3 ~/ 4;
+        if (totalBytes > maxAttachmentBytes) {
+          throw StateError(
+            'The quotation and catalogues must fit within 8 MB total.',
+          );
+        }
+        attachments.add({
+          'filename': filename.isEmpty ? ref.name : filename,
+          'contentBase64': encoded,
+          'size': bytes.length,
+          'isQuotation': false,
+        });
+      }
+    }
+    return attachments;
+  }
+
+  static List<Map> _catalogues(Map<String, dynamic> data) {
+    final list = data['catalogs'];
+    if (list is List && list.whereType<Map>().isNotEmpty) {
+      return list.whereType<Map>().toList();
+    }
+    final url = (data['catalogUrl'] ?? '').toString().trim();
+    return url.isEmpty
+        ? []
+        : [
+            {'url': url, 'name': data['catalogName']},
+          ];
+  }
 
   static CollectionReference<Map<String, dynamic>> queueRef(
     FirebaseFirestore db,

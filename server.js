@@ -4,6 +4,7 @@ const express = require("express");
 const path = require("path");
 const admin = require("firebase-admin");
 const {MicrosoftGraphService} = require("./backend/microsoft_graph");
+const {QuotationReminders, holidayCalendar, cutoffFor, nextSlot} = require("./backend/quotation_reminders");
 
 function initializeFirebase() {
   if (admin.apps.length) return admin.app();
@@ -16,6 +17,12 @@ function initializeFirebase() {
 initializeFirebase();
 const db = admin.firestore();
 const graph = new MicrosoftGraphService({db});
+function createReminderWorker() {
+  if (process.env.QUOTATION_REMINDERS_ENABLED !== "true") return null;
+  if (!graph.reminderCompanyId) throw new Error("Set MEMCO_COMPANY_ID before enabling quotation reminders.");
+  return new QuotationReminders({db, graph, companyId: graph.reminderCompanyId, calendar: holidayCalendar(process.env)});
+}
+const reminders = createReminderWorker();
 const app = express();
 
 app.disable("x-powered-by");
@@ -113,13 +120,13 @@ function validateMailPayload(body) {
   return mail;
 }
 
-async function sendAndLog({companyId, quotationId, uid, mail, kind, internalOnly}) {
+async function sendAndLog({companyId, quotationId, uid, mail, kind, internalOnly, trackThread}) {
   const logRef = db.collection("companies").doc(companyId).collection("email_transactions").doc();
   await logRef.set({kind, quotationId: quotationId || null, sender: graph.sender, recipient: mail.to, cc: mail.cc, bcc: mail.bcc, subject: mail.subject, attachmentNames: mail.attachments.map((item) => item.filename), status: "sending", requestedBy: uid, attemptedAt: admin.firestore.FieldValue.serverTimestamp()});
   try {
-    await graph.sendMail(companyId, mail, {internalOnly});
+    const messageId = await graph.sendMail(companyId, mail, {internalOnly, trackThread});
     await logRef.set({status: "sent", sentAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
-    return logRef.id;
+    return {transactionId: logRef.id, messageId};
   } catch (error) {
     await logRef.set({status: "failed", errorCode: error.code || "SEND_FAILED", error: error.message, failedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
     throw error;
@@ -130,7 +137,7 @@ app.post("/api/email/microsoft/test", authenticate, asyncRoute(async (req, res) 
   const companyId = stringValue(req.body.companyId);
   await assertMemcoAccess(req.erpUser.uid, companyId);
   const mail = {to: graph.internalTestRecipient, cc: "", bcc: "", subject: "QUIK ERP Microsoft Outlook connection test", body: "The delegated Microsoft Outlook connection is ready for MEMCO quotation emails.", attachments: []};
-  const transactionId = await sendAndLog({companyId, uid: req.erpUser.uid, mail, kind: "internal_test", internalOnly: true});
+  const {transactionId} = await sendAndLog({companyId, uid: req.erpUser.uid, mail, kind: "internal_test", internalOnly: true});
   await graph.connectionRef(companyId).set({internalTestPassedAt: new Date(), internalTestRecipient: graph.internalTestRecipient}, {merge: true});
   res.json({ok: true, transactionId, recipient: graph.internalTestRecipient});
 }));
@@ -143,9 +150,26 @@ app.post("/api/email/quotation", authenticate, asyncRoute(async (req, res) => {
   const quotation = await db.collection("companies").doc(companyId).collection("quotations").doc(quotationId).get();
   if (!quotation.exists) throw Object.assign(new Error("Quotation was not found"), {status: 404});
   const mail = validateMailPayload(req.body);
-  const transactionId = await sendAndLog({companyId, quotationId, uid: req.erpUser.uid, mail, kind: "quotation"});
-  await quotation.ref.set({emailStatus: "delivered", emailedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
-  res.json({ok: true, transactionId});
+  const reminderWorker = reminders?.companyId === companyId ? reminders : null;
+  const sentAt = Date.now();
+  if (reminderWorker) {
+    nextSlot({sentAt, cutoff: cutoffFor(quotation.data(), sentAt), calendar: reminderWorker.calendar});
+  }
+  const {transactionId, messageId} = await sendAndLog({
+    companyId, quotationId, uid: req.erpUser.uid, mail, kind: "quotation", trackThread: Boolean(reminderWorker),
+  });
+  let remindersScheduled = false;
+  let reminderWarning;
+  try {
+    await quotation.ref.update({emailStatus: "delivered", emailedAt: new Date(sentAt)});
+    if (reminderWorker && messageId) {
+      remindersScheduled = await reminderWorker.schedule({quotation, messageId, to: mail.to, sentAt});
+    }
+  } catch (error) {
+    console.error("Quotation email accepted but follow-up setup failed", {transactionId, code: error.code || "follow_up_setup_failed"});
+    reminderWarning = "Offer sent. Follow-up setup failed. Review the quotation before retrying.";
+  }
+  res.json({ok: true, transactionId, remindersScheduled, reminderWarning});
 }));
 
 app.use(express.static(path.join(__dirname, "build/web")));
@@ -159,6 +183,24 @@ app.use((error, req, res, next) => {
 });
 
 const PORT = process.env.PORT || 5000;
-if (require.main === module) app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+if (require.main === module) {
+  app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+  if (reminders) {
+    let running = false;
+    const tick = async () => {
+      if (running) return;
+      running = true;
+      try {
+        await reminders.runDue();
+      } catch (error) {
+        console.error("Quotation reminder worker failed", {code: error.code || "worker_failed"});
+      } finally {
+        running = false;
+      }
+    };
+    void tick();
+    setInterval(tick, 5 * 60 * 1000).unref();
+  }
+}
 
 module.exports = {app, assertMemcoAccess};

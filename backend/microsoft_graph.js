@@ -48,10 +48,16 @@ class MicrosoftGraphService {
     this.encryptionKey = config.MICROSOFT_TOKEN_ENCRYPTION_KEY;
     this.allowExternal = config.MICROSOFT_EMAIL_ALLOW_EXTERNAL === "true";
     this.internalTestRecipient = (config.MICROSOFT_INTERNAL_TEST_RECIPIENT || this.sender).toLowerCase();
+    this.reminderCompanyId = config.QUOTATION_REMINDERS_ENABLED === "true" ? config.MEMCO_COMPANY_ID : null;
   }
 
   get authority() {
     return `https://login.microsoftonline.com/${encodeURIComponent(this.tenantId)}/oauth2/v2.0`;
+  }
+
+  scopes(companyId) {
+    return "openid profile User.Read Mail.Send offline_access" +
+      (companyId === this.reminderCompanyId ? " Mail.ReadWrite" : "");
   }
 
   configurationIssues() {
@@ -95,7 +101,7 @@ class MicrosoftGraphService {
       response_type: "code",
       redirect_uri: this.redirectUri,
       response_mode: "query",
-      scope: "openid profile User.Read Mail.Send offline_access",
+      scope: this.scopes(companyId),
       state,
       code_challenge: base64Url(sha256(verifier)),
       code_challenge_method: "S256",
@@ -122,10 +128,13 @@ class MicrosoftGraphService {
       redirect_uri: this.redirectUri,
       code,
       code_verifier: verifier,
-      scope: "openid profile User.Read Mail.Send offline_access",
+      scope: this.scopes(pending.companyId),
     });
     const grantedScopes = String(tokens.scope || "").toLowerCase().split(/\s+/);
     if (!grantedScopes.includes("mail.send")) throw new Error("Microsoft did not grant delegated Mail.Send permission");
+    if (pending.companyId === this.reminderCompanyId && !grantedScopes.includes("mail.readwrite")) {
+      throw new Error("Microsoft did not grant delegated Mail.ReadWrite for threaded quotation reminders");
+    }
     const profile = await this.graphRequest("/me?$select=mail,userPrincipalName", tokens.access_token);
     const connectedMailbox = String(profile.mail || profile.userPrincipalName || "").toLowerCase();
     if (connectedMailbox !== this.sender) throw new Error(`Only ${this.sender} may be connected`);
@@ -173,7 +182,7 @@ class MicrosoftGraphService {
         client_secret: required(this.clientSecret, "MICROSOFT_CLIENT_SECRET"),
         redirect_uri: this.redirectUri,
         refresh_token: required(tokens.refresh_token, "Microsoft refresh token"),
-        scope: "openid profile User.Read Mail.Send offline_access",
+        scope: tokens.scope || this.scopes(companyId),
       });
       const merged = {...tokens, ...refreshed, refresh_token: refreshed.refresh_token || tokens.refresh_token};
       await ref.set({tokens: encryptJson(merged, this.encryptionKey), accessTokenExpiresAt: new Date(this.now() + Number(merged.expires_in || 3600) * 1000), updatedAt: new Date(this.now()), requiresReconnect: false}, {merge: true});
@@ -208,7 +217,7 @@ class MicrosoftGraphService {
     return String(value || "").split(/[;,]/).map((address) => address.trim()).filter(Boolean).map((address) => ({emailAddress: {address}}));
   }
 
-  async sendMail(companyId, mail, {internalOnly} = {}) {
+  async assertSendAllowed(companyId, mail, internalOnly) {
     const addresses = [mail.to, mail.cc, mail.bcc].filter(Boolean).flatMap((value) => String(value).split(/[;,]/)).map((value) => value.trim().toLowerCase()).filter(Boolean);
     const hasExternalRecipient = addresses.some((address) => !address.endsWith("@memcoin.com"));
     this.validateRecipients(mail, internalOnly === true || !this.allowExternal);
@@ -218,6 +227,10 @@ class MicrosoftGraphService {
         throw Object.assign(new Error("Complete the internal email test before enabling customer email"), {code: "INTERNAL_TEST_REQUIRED"});
       }
     }
+  }
+
+  async sendMail(companyId, mail, {internalOnly, trackThread = false} = {}) {
+    await this.assertSendAllowed(companyId, mail, internalOnly);
     const accessToken = await this.getAccessToken(companyId);
     const message = {
       subject: mail.subject,
@@ -227,7 +240,32 @@ class MicrosoftGraphService {
       bccRecipients: this.recipients(mail.bcc),
       attachments: (mail.attachments || []).map((item) => ({"@odata.type": "#microsoft.graph.fileAttachment", name: item.filename, contentBytes: item.contentBase64})),
     };
-    await this.graphRequest("/me/sendMail", accessToken, {method: "POST", body: JSON.stringify({message, saveToSentItems: true})});
+    if (!trackThread) {
+      await this.graphRequest("/me/sendMail", accessToken, {method: "POST", body: JSON.stringify({message, saveToSentItems: true})});
+      return null;
+    }
+    const headers = {Prefer: 'IdType="ImmutableId"'};
+    const draft = await this.graphRequest("/me/messages", accessToken, {method: "POST", headers, body: JSON.stringify(message)});
+    if (!draft?.id) throw new Error("Outlook did not return an offer message reference");
+    await this.graphRequest(`/me/messages/${encodeURIComponent(draft.id)}/send`, accessToken, {method: "POST", headers});
+    return draft.id;
+  }
+
+  async replyToOffer(companyId, messageId, to, comment, beforeSend) {
+    await this.assertSendAllowed(companyId, {to});
+    const accessToken = await this.getAccessToken(companyId);
+    const stopReason = await beforeSend();
+    if (stopReason) return {stopReason};
+    await this.graphRequest(`/me/messages/${encodeURIComponent(messageId)}/reply`, accessToken, {
+      method: "POST",
+      headers: {Prefer: 'IdType="ImmutableId"'},
+      body: JSON.stringify({comment, message: {
+        toRecipients: this.recipients(to),
+        ccRecipients: [],
+        bccRecipients: [],
+      }}),
+    });
+    return {stopReason: null};
   }
 
   async status(companyId) {
