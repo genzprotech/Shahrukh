@@ -6,7 +6,6 @@ import 'dart:developer' as developer;
 import 'dart:io' show Platform;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:crypto/crypto.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -3278,23 +3277,27 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
       safeData,
       safeItems,
     );
-    final result = await FirebaseFunctions.instance
-        .httpsCallable('sendQuotationEmail')
-        .call({
-          'companyId': _companyId,
-          'quotationId': widget.quotationId,
-          'to': to,
-          'cc': _mailCcController.text.trim(),
-          'subject': _mailSubjectController.text.trim(),
-          'body': _mailBodyController.text,
-          'attachments': [
-            {
-              'filename': '${safeData['quoteNumber'] ?? 'quotation'}.pdf',
-              'contentBase64': QuotationMailService.encodeAttachment(pdfBytes),
-            },
-          ],
-        });
-    if (result.data['ok'] != true) {
+    final companyId = _companyId;
+    final quotationId = widget.quotationId;
+    if (companyId == null || quotationId == null) {
+      throw StateError('Save the quotation before sending email.');
+    }
+    final result = await MicrosoftEmailApi().sendQuotation(
+      companyId: companyId,
+      quotationId: quotationId,
+      to: to,
+      cc: _mailCcController.text.trim(),
+      bcc: '',
+      subject: _mailSubjectController.text.trim(),
+      body: _mailBodyController.text,
+      attachments: [
+        {
+          'filename': '${safeData['quoteNumber'] ?? 'quotation'}.pdf',
+          'contentBase64': QuotationMailService.encodeAttachment(pdfBytes),
+        },
+      ],
+    );
+    if (result['ok'] != true) {
       throw StateError('Email provider did not accept the message.');
     }
     _showSnack('Quotation email sent successfully.');

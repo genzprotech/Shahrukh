@@ -1,15 +1,148 @@
 const express = require("express");
 const path = require("path");
+const admin = require("firebase-admin");
+const {MicrosoftGraphService} = require("./backend/microsoft_graph");
 
+function initializeFirebase() {
+  if (admin.apps.length) return admin.app();
+  const rawCredential = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  const options = rawCredential ? {credential: admin.credential.cert(JSON.parse(rawCredential))} : {credential: admin.credential.applicationDefault()};
+  if (process.env.FIREBASE_PROJECT_ID) options.projectId = process.env.FIREBASE_PROJECT_ID;
+  return admin.initializeApp(options);
+}
+
+initializeFirebase();
+const db = admin.firestore();
+const graph = new MicrosoftGraphService({db});
 const app = express();
 
-app.use(express.static(path.join(__dirname, "build/web")));
+app.disable("x-powered-by");
+app.use(express.json({limit: "12mb"}));
 
-app.use((req, res) => {
-  res.sendFile(path.join(__dirname, "build/web", "index.html"));
+function asyncRoute(handler) {
+  return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+}
+
+async function authenticate(req, res, next) {
+  const header = req.get("authorization") || "";
+  if (!header.startsWith("Bearer ")) return res.status(401).json({error: "Firebase authentication is required"});
+  try {
+    req.erpUser = await admin.auth().verifyIdToken(header.slice(7), true);
+    next();
+  } catch (_) {
+    res.status(401).json({error: "Firebase session is invalid or expired"});
+  }
+}
+
+function stringValue(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+async function assertMemcoAccess(uid, companyId) {
+  if (!companyId) throw Object.assign(new Error("Company is required"), {status: 400});
+  const [user, company] = await Promise.all([db.collection("users").doc(uid).get(), db.collection("companies").doc(companyId).get()]);
+  if (!user.exists || !company.exists) throw Object.assign(new Error("MEMCO workspace access was not found"), {status: 403});
+  const userData = user.data() || {};
+  const memberships = userData.memberships && typeof userData.memberships === "object" ? Object.keys(userData.memberships) : [];
+  const companyIds = Array.isArray(userData.companyIds) ? userData.companyIds.map(String) : [];
+  const hasAccess = stringValue(userData.companyId) === companyId || stringValue(userData.activeCompanyId) === companyId || companyIds.includes(companyId) || memberships.includes(companyId);
+  const configuredCompanyId = stringValue(process.env.MEMCO_COMPANY_ID);
+  const isPlatformAdmin = userData.isPlatformAdmin === true;
+  if ((!hasAccess && !isPlatformAdmin) || (configuredCompanyId && configuredCompanyId !== companyId)) {
+    throw Object.assign(new Error("This Microsoft connection is restricted to the MEMCO workspace"), {status: 403});
+  }
+}
+
+function callbackPage(success, message) {
+  const safeMessage = String(message).replace(/[&<>"']/g, (value) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"}[value]));
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Microsoft Outlook</title></head><body style="font-family:Arial;padding:32px"><h2>${success ? "Microsoft Outlook connected" : "Connection failed"}</h2><p>${safeMessage}</p><script>if(window.opener){window.opener.postMessage({type:"microsoft-oauth",success:${success}},window.location.origin)};setTimeout(()=>window.close(),1500);</script></body></html>`;
+}
+
+app.post("/api/auth/microsoft/start", authenticate, asyncRoute(async (req, res) => {
+  const companyId = stringValue(req.body.companyId);
+  await assertMemcoAccess(req.erpUser.uid, companyId);
+  res.json(await graph.createAuthorization({uid: req.erpUser.uid, companyId}));
+}));
+
+app.get("/api/auth/microsoft/callback", asyncRoute(async (req, res) => {
+  if (req.query.error) return res.status(400).send(callbackPage(false, stringValue(req.query.error_description) || "Microsoft authorization was cancelled"));
+  try {
+    const result = await graph.exchangeCallback({code: stringValue(req.query.code), state: stringValue(req.query.state)});
+    res.send(callbackPage(true, `${result.mailbox} is ready to send quotation emails.`));
+  } catch (error) {
+    console.error("Microsoft OAuth callback failed", {message: error.message});
+    res.status(400).send(callbackPage(false, error.message));
+  }
+}));
+
+app.get("/api/auth/microsoft/status", authenticate, asyncRoute(async (req, res) => {
+  const companyId = stringValue(req.query.companyId);
+  await assertMemcoAccess(req.erpUser.uid, companyId);
+  res.json(await graph.status(companyId));
+}));
+
+app.post("/api/auth/microsoft/disconnect", authenticate, asyncRoute(async (req, res) => {
+  const companyId = stringValue(req.body.companyId);
+  await assertMemcoAccess(req.erpUser.uid, companyId);
+  await graph.connectionRef(companyId).delete();
+  res.json({ok: true});
+}));
+
+function validateMailPayload(body) {
+  const attachments = Array.isArray(body.attachments) ? body.attachments : [];
+  const totalBytes = attachments.reduce((sum, item) => sum + Math.floor(stringValue(item.contentBase64).length * 0.75), 0);
+  if (attachments.length > 10 || totalBytes > 8 * 1024 * 1024) throw Object.assign(new Error("Attachments must be 10 files or less and under 8 MB total"), {status: 400});
+  const mail = {to: stringValue(body.to), cc: stringValue(body.cc), bcc: stringValue(body.bcc), subject: stringValue(body.subject), body: stringValue(body.body), attachments: attachments.map((item) => ({filename: stringValue(item.filename) || "attachment", contentBase64: stringValue(item.contentBase64)}))};
+  if (!mail.to || !mail.subject || !mail.body) throw Object.assign(new Error("Recipient, subject and message are required"), {status: 400});
+  return mail;
+}
+
+async function sendAndLog({companyId, quotationId, uid, mail, kind, internalOnly}) {
+  const logRef = db.collection("companies").doc(companyId).collection("email_transactions").doc();
+  await logRef.set({kind, quotationId: quotationId || null, sender: graph.sender, recipient: mail.to, cc: mail.cc, bcc: mail.bcc, subject: mail.subject, attachmentNames: mail.attachments.map((item) => item.filename), status: "sending", requestedBy: uid, attemptedAt: admin.firestore.FieldValue.serverTimestamp()});
+  try {
+    await graph.sendMail(companyId, mail, {internalOnly});
+    await logRef.set({status: "sent", sentAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
+    return logRef.id;
+  } catch (error) {
+    await logRef.set({status: "failed", errorCode: error.code || "SEND_FAILED", error: error.message, failedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
+    throw error;
+  }
+}
+
+app.post("/api/email/microsoft/test", authenticate, asyncRoute(async (req, res) => {
+  const companyId = stringValue(req.body.companyId);
+  await assertMemcoAccess(req.erpUser.uid, companyId);
+  const mail = {to: graph.internalTestRecipient, cc: "", bcc: "", subject: "QUIK ERP Microsoft Outlook connection test", body: "The delegated Microsoft Outlook connection is ready for MEMCO quotation emails.", attachments: []};
+  const transactionId = await sendAndLog({companyId, uid: req.erpUser.uid, mail, kind: "internal_test", internalOnly: true});
+  await graph.connectionRef(companyId).set({internalTestPassedAt: new Date(), internalTestRecipient: graph.internalTestRecipient}, {merge: true});
+  res.json({ok: true, transactionId, recipient: graph.internalTestRecipient});
+}));
+
+app.post("/api/email/quotation", authenticate, asyncRoute(async (req, res) => {
+  const companyId = stringValue(req.body.companyId);
+  const quotationId = stringValue(req.body.quotationId);
+  await assertMemcoAccess(req.erpUser.uid, companyId);
+  if (!quotationId) throw Object.assign(new Error("Quotation is required"), {status: 400});
+  const quotation = await db.collection("companies").doc(companyId).collection("quotations").doc(quotationId).get();
+  if (!quotation.exists) throw Object.assign(new Error("Quotation was not found"), {status: 404});
+  const mail = validateMailPayload(req.body);
+  const transactionId = await sendAndLog({companyId, quotationId, uid: req.erpUser.uid, mail, kind: "quotation"});
+  await quotation.ref.set({emailStatus: "delivered", emailedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
+  res.json({ok: true, transactionId});
+}));
+
+app.use(express.static(path.join(__dirname, "build/web")));
+app.use((req, res) => res.sendFile(path.join(__dirname, "build/web", "index.html")));
+
+app.use((error, req, res, next) => {
+  console.error("API request failed", {path: req.path, message: error.message, code: error.code});
+  if (res.headersSent) return next(error);
+  const status = error.status || (error.code === "RECONNECT_REQUIRED" ? 409 : error.code === "EXTERNAL_EMAIL_DISABLED" ? 403 : 500);
+  res.status(status).json({error: error.message, code: error.code || "REQUEST_FAILED"});
 });
 
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
-});
+if (require.main === module) app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+
+module.exports = {app, assertMemcoAccess};

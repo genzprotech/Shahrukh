@@ -47,6 +47,10 @@ app.*.map.json
 /android/app/release
 build/
 functions/.env
+.env
+.env.*
+!.env.example
+node_modules/
 
 # Local MEMCO development backups
 .local_backups/

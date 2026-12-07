@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:pdf/pdf.dart';
@@ -589,26 +588,24 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                           final companyId = _companyId;
                           if (companyId == null)
                             throw StateError('Workspace missing.');
-                          final result = await FirebaseFunctions.instance
-                              .httpsCallable('sendQuotationEmail')
-                              .call({
-                                'companyId': companyId,
-                                'quotationId': quotationId,
-                                'to': to,
-                                'cc': ccController.text.trim(),
-                                'bcc': bccController.text.trim(),
-                                'subject': subjectController.text.trim(),
-                                'body': bodyController.text,
-                                'attachments': attachments
-                                    .map(
-                                      (item) => {
-                                        'filename': item['filename'],
-                                        'contentBase64': item['contentBase64'],
-                                      },
-                                    )
-                                    .toList(),
-                              });
-                          if (result.data['ok'] != true)
+                          final result = await MicrosoftEmailApi().sendQuotation(
+                            companyId: companyId,
+                            quotationId: quotationId,
+                            to: to,
+                            cc: ccController.text.trim(),
+                            bcc: bccController.text.trim(),
+                            subject: subjectController.text.trim(),
+                            body: bodyController.text,
+                            attachments: attachments
+                                .map(
+                                  (item) => <String, dynamic>{
+                                    'filename': item['filename'],
+                                    'contentBase64': item['contentBase64'],
+                                  },
+                                )
+                                .toList(),
+                          );
+                          if (result['ok'] != true)
                             throw StateError(
                               'Email provider did not accept the message.',
                             );
@@ -618,15 +615,13 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                             ScaffoldMessenger.of(this.context).showSnackBar(
                               const SnackBar(
                                 content: Text(
-                                  'Quotation email queued successfully.',
+                                  'Quotation email sent successfully.',
                                 ),
                               ),
                             );
                         } catch (error) {
                           setDialogState(() => sending = false);
-                          final message = error is FirebaseFunctionsException
-                              ? (error.message ?? error.code)
-                              : error.toString();
+                          final message = error.toString();
                           if (mounted)
                             ScaffoldMessenger.of(this.context).showSnackBar(
                               SnackBar(
