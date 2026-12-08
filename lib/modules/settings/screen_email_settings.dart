@@ -4,6 +4,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:QUIK/core/theme/app_theme.dart';
+import 'package:QUIK/modules/sales/quotations/quotation_mail_service.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 enum _EmailSection { providers, accounts, templates, general }
 enum _TestConnectionState { idle, running, success, failure }
@@ -40,6 +42,13 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
   bool _sendCopyToSender = false;
   bool _attachPdfByDefault = true;
   _TestConnectionState _testState = _TestConnectionState.idle;
+  final MicrosoftEmailApi _microsoftEmailApi = MicrosoftEmailApi();
+  bool _microsoftStatusLoading = true;
+  bool _microsoftConnecting = false;
+  bool _microsoftConnected = false;
+  bool _microsoftRequiresReconnect = false;
+  String _microsoftMailbox = 'memcosarfaraz@memcoin.com';
+  String? _microsoftConfigurationError;
 
   CollectionReference<Map<String, dynamic>> get _providersCollection {
     return _firestore
@@ -54,6 +63,7 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
   void initState() {
     super.initState();
     _startProviderSubscription();
+    _loadMicrosoftStatus();
   }
 
   @override
@@ -64,6 +74,7 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
       _isLoadingProviders = true;
       _hasProviderLoadError = false;
       _startProviderSubscription();
+      _loadMicrosoftStatus();
     }
   }
 
@@ -673,6 +684,8 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              _buildMicrosoftConnectionCard(),
+              const SizedBox(height: 24),
               const _FormSectionHeader(title: 'Global Sending Defaults'),
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
@@ -755,6 +768,100 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
     );
   }
 
+  Widget _buildMicrosoftConnectionCard() {
+    final statusColor = _microsoftConnected ? zSuccess : Colors.orange.shade800;
+    final status = _microsoftStatusLoading
+        ? 'Checking connection...'
+        : _microsoftConfigurationError != null
+            ? _microsoftConfigurationError!
+        : _microsoftConnected
+            ? 'Connected as $_microsoftMailbox'
+            : _microsoftRequiresReconnect
+                ? 'Connection expired. Reconnect Outlook.'
+                : 'Outlook is not connected';
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: zBlueSoft,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: zBlue.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.mail_outline_rounded, color: zBlue, size: 34),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Microsoft Outlook', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+                const SizedBox(height: 4),
+                Text(status, style: TextStyle(color: statusColor, fontSize: 12, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 3),
+                const Text('Delegated Mail.Send access is restricted to the MEMCO mailbox.', style: TextStyle(color: zMuted, fontSize: 12)),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Refresh connection status',
+            onPressed: _microsoftStatusLoading ? null : _loadMicrosoftStatus,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+          const SizedBox(width: 6),
+          FilledButton.icon(
+            onPressed: _microsoftConnecting || _microsoftConfigurationError != null
+                ? null
+                : _connectMicrosoftOutlook,
+            icon: _microsoftConnecting
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const Icon(Icons.link_rounded, size: 18),
+            label: Text(_microsoftConnected ? 'Reconnect' : 'Connect Microsoft Outlook'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _loadMicrosoftStatus() async {
+    if (widget.companyId.trim().isEmpty) return;
+    if (mounted) setState(() => _microsoftStatusLoading = true);
+    try {
+      final status = await _microsoftEmailApi.status(widget.companyId);
+      if (!mounted) return;
+      setState(() {
+        _microsoftConnected = status['connected'] == true;
+        _microsoftRequiresReconnect = status['requiresReconnect'] == true;
+        _microsoftMailbox = status['mailbox']?.toString() ?? _microsoftMailbox;
+        final issues = status['configurationIssues'];
+        _microsoftConfigurationError = status['configured'] == false && issues is List
+            ? 'Backend configuration missing: ${issues.join(', ')}'
+            : null;
+      });
+    } catch (error) {
+      if (mounted) _showSnackBar(error.toString(), Colors.red);
+    } finally {
+      if (mounted) setState(() => _microsoftStatusLoading = false);
+    }
+  }
+
+  Future<void> _connectMicrosoftOutlook() async {
+    setState(() => _microsoftConnecting = true);
+    try {
+      final authorizationUri = await _microsoftEmailApi.beginConnection(widget.companyId);
+      final opened = await launchUrl(
+        authorizationUri,
+        mode: LaunchMode.platformDefault,
+        webOnlyWindowName: 'memcoMicrosoftOutlook',
+      );
+      if (!opened) throw StateError('Could not open Microsoft sign-in.');
+      _showSnackBar('Complete Microsoft sign-in, then refresh the connection status.', zBlue);
+    } catch (error) {
+      if (mounted) _showSnackBar(error.toString(), Colors.red);
+    } finally {
+      if (mounted) setState(() => _microsoftConnecting = false);
+    }
+  }
+
   Widget _buildTestConnectionButton() {
     if (_testState == _TestConnectionState.idle) {
       return OutlinedButton.icon(
@@ -808,13 +915,19 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
     }
   }
 
-  void _runTestConnection() {
+  Future<void> _runTestConnection() async {
+    if (!_microsoftConnected) {
+      _showSnackBar('Connect Microsoft Outlook first.', Colors.red);
+      return;
+    }
     setState(() => _testState = _TestConnectionState.running);
-    Timer(const Duration(seconds: 2), () {
-      if (mounted) {
-        setState(() => _testState = _TestConnectionState.success);
-      }
-    });
+    try {
+      await _microsoftEmailApi.sendInternalTest(widget.companyId);
+      if (mounted) setState(() => _testState = _TestConnectionState.success);
+    } catch (error) {
+      if (mounted) setState(() => _testState = _TestConnectionState.failure);
+      if (mounted) _showSnackBar(error.toString(), Colors.red);
+    }
   }
 
   Widget _buildEmptyState({
@@ -1100,7 +1213,7 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
               SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  'OAuth 2.0 integration is currently under development. Coming Soon.',
+                  'Microsoft OAuth credentials are stored only on the backend. Use Connect Microsoft Outlook in General Settings to authorize delegated Mail.Send access.',
                   style: TextStyle(color: zBlue, fontWeight: FontWeight.w600),
                 ),
               ),

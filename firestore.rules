@@ -3,9 +3,22 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // TEMPORARY: allow all reads/writes for logged-in users
-    match /{document=**} {
-      allow read, write: if request.auth != null;
+    // Backend-only OAuth state and encrypted token records.
+    match /server_secrets/{document=**} {
+      allow read, write: if false;
+    }
+
+    // TEMPORARY: preserve existing access for all other logged-in data.
+    match /{topLevel}/{document=**} {
+      allow read, write: if request.auth != null && topLevel != 'server_secrets';
+    }
+
+    // Collection group queries only match recursive wildcards rooted at the
+    // database, so the rule above no longer covers them. Keep the existing
+    // contact lookup working (add_service_request_screen.dart). No contacts
+    // collection exists under server_secrets.
+    match /{path=**}/contacts/{contactId} {
+      allow read: if request.auth != null;
     }
   }
 }

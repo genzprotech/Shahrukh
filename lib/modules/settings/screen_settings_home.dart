@@ -9,8 +9,8 @@ import 'package:QUIK/auth/register/register_screen_local.dart';
 import 'package:QUIK/core/theme/app_theme.dart';
 import 'package:QUIK/modules/notifications/screen_notification_center.dart';
 import 'package:QUIK/modules/settings/screen_company_profile_bank_settings.dart';
-import 'package:QUIK/modules/settings/letterhead_settings_screen.dart';
 import 'package:QUIK/modules/settings/screen_email_settings.dart';
+import 'package:QUIK/modules/settings/letterhead_settings_screen.dart';
 
 enum _SettingsSection { personal, workspace, access, integration, system, danger }
 
@@ -909,17 +909,22 @@ class _ScreenSettingsHomeState extends State<ScreenSettingsHome> {
       subtitle: 'Manage external setups, business communications, and APIs.',
       children: [
         _ActionTile(
-          title: 'Email',
-          subtitle: 'Configure SMTP providers, connected email accounts, and core templates.',
-          icon: Icons.email_outlined,
+          title: 'Email Configuration',
+          subtitle:
+              'Connect Microsoft Outlook and configure quotation email delivery.',
+          icon: Icons.mark_email_read_outlined,
           enabled: isAdminOrManager,
-          onTap: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => ScreenEmailSettings(companyId: widget.companyId),
-              ),
-            );
-          },
+          onTap: isAdminOrManager
+              ? () async {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => ScreenEmailSettings(
+                        companyId: widget.companyId,
+                      ),
+                    ),
+                  );
+                }
+              : null,
         ),
       ],
     );

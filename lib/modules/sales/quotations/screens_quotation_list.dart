@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:pdf/pdf.dart';
 
 import 'package:QUIK/models/inquiry_activity.dart';
 import 'package:QUIK/modules/sales/inquiries/inquiry_activity_service.dart';
 import 'package:QUIK/modules/sales/quotations/quotation_screen_local.dart';
 import 'quotation_pdf_generator.dart';
+import 'quotation_mail_service.dart';
 
 const Color primaryColor = Color(0xFF1E3A8A);
 const Color accentColor = Color(0xFF2563EB);
@@ -28,7 +31,7 @@ const Color _zErpPrimaryBlue = Color(0xFF2F6EA5);
 
 const double _quotationGridMinWidth = 1180;
 const double _quotationGridHorizontalPadding = 12;
-const double _quotationGridActionWidth = 48;
+const double _quotationGridActionWidth = 72;
 const int _quotationCustomerFlex = 30;
 const int _quotationStatusFlex = 11;
 const int _quotationItemsFlex = 18;
@@ -162,7 +165,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
         if (mounted) {
           setState(() {
             _errorMessage =
-            'User authentication required. Please log in again.';
+                'User authentication required. Please log in again.';
             _isLoadingContext = false;
           });
         }
@@ -197,7 +200,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
         if (mounted) {
           setState(() {
             _errorMessage =
-            'No active workspace linked. Please join a company first.';
+                'No active workspace linked. Please join a company first.';
             _isLoadingContext = false;
           });
         }
@@ -224,7 +227,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
         if (mounted) {
           setState(() {
             _errorMessage =
-            'Access Denied: You lack permissions to view quotations.';
+                'Access Denied: You lack permissions to view quotations.';
             _isLoadingContext = false;
           });
         }
@@ -243,7 +246,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
       if (mounted) {
         setState(() {
           _errorMessage =
-          'Failed to load user context safely. Please try again.';
+              'Failed to load user context safely. Please try again.';
           _isLoadingContext = false;
         });
       }
@@ -333,9 +336,9 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
   }
 
   Future<void> _openQuotationForEdit(
-      String docId,
-      Map<String, dynamic> data,
-      ) async {
+    String docId,
+    Map<String, dynamic> data,
+  ) async {
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => QuotationScreenLocal(
@@ -349,12 +352,345 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _openQuotationEmail(
+    String quotationId,
+    Map<String, dynamic> data,
+  ) async {
+    final toController = TextEditingController(
+      text: (data['contactEmail'] ?? data['clientEmail'] ?? data['email'] ?? '')
+          .toString(),
+    );
+    final ccController = TextEditingController();
+    final bccController = TextEditingController();
+    final subjectController = TextEditingController(
+      text:
+          'Quotation ${(data['quoteNumber'] ?? data['quotationNumber'] ?? '').toString()}'
+              .trim(),
+    );
+    final bodyController = TextEditingController(
+      text:
+          'Dear ${(data['contactPerson'] ?? data['clientName'] ?? '').toString()},\n\nPlease find the quotation attached for your review.\n\nRegards,',
+    );
+    try {
+      final companyId = _companyId;
+      if (companyId == null) throw StateError('Workspace missing.');
+      final safeData = Map<String, dynamic>.from(data);
+      final rawItems = safeData['items'] is List
+          ? safeData['items'] as List
+          : const [];
+      final items = rawItems
+          .map(
+            (item) => QuotationLineItem.fromMap(
+              Map<String, dynamic>.from(item as Map),
+            ),
+          )
+          .toList();
+      final pdfBytes = await QuotationPdfGenerator.buildPdf(
+        PdfPageFormat.a4,
+        safeData,
+        items,
+      );
+      final attachments = <Map<String, dynamic>>[
+        {
+          'filename':
+              '${safeData['quoteNumber'] ?? safeData['quotationNumber'] ?? 'quotation'}.pdf',
+          'contentBase64': QuotationMailService.encodeAttachment(pdfBytes),
+          'size': pdfBytes.length,
+          'isQuotation': true,
+        },
+      ];
+      attachments.addAll(
+        await QuotationMailService.loadCatalogueAttachments(
+          companyId: companyId,
+          items: rawItems.whereType<Map>().map(Map<String, dynamic>.from),
+          quotationBytes:
+              (attachments.first['contentBase64'] as String).length * 3 ~/ 4,
+        ),
+      );
+      if (!mounted) return;
+      var showCcBcc = false;
+      var sending = false;
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            backgroundColor: Colors.white,
+            title: const Text('Send Quotation'),
+            content: SizedBox(
+              width: 500,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: toController,
+                      decoration: const InputDecoration(
+                        labelText: 'To',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () =>
+                            setDialogState(() => showCcBcc = !showCcBcc),
+                        icon: Icon(
+                          showCcBcc ? Icons.expand_less : Icons.expand_more,
+                          size: 18,
+                        ),
+                        label: const Text('Cc and Bcc'),
+                      ),
+                    ),
+                    if (showCcBcc) ...[
+                      TextField(
+                        controller: ccController,
+                        decoration: const InputDecoration(
+                          labelText: 'Cc',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: bccController,
+                        decoration: const InputDecoration(
+                          labelText: 'Bcc',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: subjectController,
+                      decoration: const InputDecoration(
+                        labelText: 'Subject',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: bodyController,
+                      minLines: 7,
+                      maxLines: 10,
+                      decoration: const InputDecoration(
+                        labelText: 'Message',
+                        alignLabelWithHint: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final result = await FilePicker.platform.pickFiles(
+                            allowMultiple: true,
+                            withData: true,
+                            type: FileType.custom,
+                            allowedExtensions: [
+                              'pdf',
+                              'xlsx',
+                              'xls',
+                              'csv',
+                              'doc',
+                              'docx',
+                              'png',
+                              'jpg',
+                              'jpeg',
+                            ],
+                          );
+                          if (result == null) return;
+                          final selected = result.files
+                              .where((file) => file.bytes != null)
+                              .toList();
+                          final total = attachments.fold<int>(
+                            0,
+                            (sum, item) => sum + (item['size'] as int),
+                          );
+                          final addedBytes = selected.fold<int>(
+                            0,
+                            (sum, file) => sum + file.size,
+                          );
+                          if (total + addedBytes >
+                                  QuotationMailService.maxAttachmentBytes ||
+                              attachments.length + selected.length >
+                                  QuotationMailService.maxAttachments) {
+                            if (context.mounted)
+                              ScaffoldMessenger.of(this.context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Use up to 10 attachments and 8 MB total.',
+                                  ),
+                                ),
+                              );
+                            return;
+                          }
+                          setDialogState(() {
+                            attachments.addAll(
+                              selected.map(
+                                (file) => {
+                                  'filename': file.name,
+                                  'contentBase64':
+                                      QuotationMailService.encodeAttachment(
+                                        file.bytes!,
+                                      ),
+                                  'size': file.size,
+                                  'isQuotation': false,
+                                },
+                              ),
+                            );
+                          });
+                        },
+                        icon: const Icon(Icons.attach_file, size: 17),
+                        label: const Text('Add files'),
+                      ),
+                    ),
+                    ...attachments.asMap().entries.map((entry) {
+                      final index = entry.key;
+                      final attachment = entry.value;
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          attachment['isQuotation'] == true
+                              ? Icons.picture_as_pdf_outlined
+                              : Icons.insert_drive_file_outlined,
+                          size: 18,
+                          color: _zErpPrimaryBlue,
+                        ),
+                        title: Text(
+                          attachment['filename'].toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          '${((attachment['size'] as int) / 1024).toStringAsFixed(1)} KB',
+                        ),
+                        trailing: attachment['isQuotation'] == true
+                            ? null
+                            : IconButton(
+                                icon: const Icon(Icons.close, size: 17),
+                                onPressed: () => setDialogState(
+                                  () => attachments.removeAt(index),
+                                ),
+                              ),
+                      );
+                    }),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: sending ? null : () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: sending
+                    ? null
+                    : () async {
+                        final to = toController.text.trim();
+                        if (to.isEmpty || !to.contains('@')) {
+                          ScaffoldMessenger.of(this.context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Enter a valid recipient email.'),
+                            ),
+                          );
+                          return;
+                        }
+                        setDialogState(() => sending = true);
+                        try {
+                          final companyId = _companyId;
+                          if (companyId == null)
+                            throw StateError('Workspace missing.');
+                          final result = await MicrosoftEmailApi()
+                              .sendQuotation(
+                                companyId: companyId,
+                                quotationId: quotationId,
+                                to: to,
+                                cc: ccController.text.trim(),
+                                bcc: bccController.text.trim(),
+                                subject: subjectController.text.trim(),
+                                body: bodyController.text,
+                                attachments: attachments
+                                    .map(
+                                      (item) => <String, dynamic>{
+                                        'filename': item['filename'],
+                                        'contentBase64': item['contentBase64'],
+                                      },
+                                    )
+                                    .toList(),
+                              );
+                          if (result['ok'] != true)
+                            throw StateError(
+                              'Email provider did not accept the message.',
+                            );
+                          if (dialogContext.mounted)
+                            Navigator.pop(dialogContext);
+                          if (mounted)
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  result['reminderWarning']?.toString() ??
+                                      (result['remindersScheduled'] == true
+                                          ? 'Quotation sent. Follow-up reminders scheduled.'
+                                          : 'Quotation email sent successfully.'),
+                                ),
+                              ),
+                            );
+                        } catch (error) {
+                          setDialogState(() => sending = false);
+                          final message = error.toString();
+                          if (mounted)
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Email could not be sent: $message',
+                                ),
+                              ),
+                            );
+                        }
+                      },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _zErpPrimaryBlue,
+                  foregroundColor: Colors.white,
+                ),
+                child: sending
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text('Send Email'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted)
+        _showSnack(
+          'Could not prepare quotation attachments: $error',
+          isError: true,
+        );
+    } finally {
+      toController.dispose();
+      ccController.dispose();
+      bccController.dispose();
+      subjectController.dispose();
+      bodyController.dispose();
+    }
+  }
+
   Future<void> _openQuotationPreview(Map<String, dynamic> data) async {
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (_) =>
-      const Center(child: CircularProgressIndicator(color: primaryColor)),
+          const Center(child: CircularProgressIndicator(color: primaryColor)),
     );
 
     try {
@@ -363,7 +699,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
       final quoteDate =
           (safeData['quoteDate'] as Timestamp?)?.toDate() ?? DateTime.now();
       safeData['quoteDateStr'] =
-      '${quoteDate.day.toString().padLeft(2, '0')}/${quoteDate.month.toString().padLeft(2, '0')}/${quoteDate.year}';
+          '${quoteDate.day.toString().padLeft(2, '0')}/${quoteDate.month.toString().padLeft(2, '0')}/${quoteDate.year}';
 
       if (safeData['companyName'] == null && _companyId != null) {
         final companyDoc = await FirebaseFirestore.instance
@@ -385,9 +721,9 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
               companyData['companyLogoUrl'] ?? companyData['logoUrl'] ?? '';
           safeData['companyGst'] ??=
               companyData['companyGst'] ??
-                  companyData['gstin'] ??
-                  companyData['gstNo'] ??
-                  '';
+              companyData['gstin'] ??
+              companyData['gstNo'] ??
+              '';
           safeData['companyPan'] ??=
               companyData['companyPan'] ?? companyData['pan'] ?? '';
           safeData['companyIec'] ??=
@@ -403,8 +739,8 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
       final parsedItems = itemsList
           .map(
             (e) =>
-            QuotationLineItem.fromMap(Map<String, dynamic>.from(e as Map)),
-      )
+                QuotationLineItem.fromMap(Map<String, dynamic>.from(e as Map)),
+          )
           .toList();
 
       if (mounted) {
@@ -428,9 +764,9 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
   }
 
   Future<void> _convertToSalesOrder(
-      String docId,
-      Map<String, dynamic> data,
-      ) async {
+    String docId,
+    Map<String, dynamic> data,
+  ) async {
     if (_companyId == null) {
       _showSnack('Company context missing. Cannot convert.', isError: true);
       return;
@@ -551,13 +887,20 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
         ];
 
       batch.set(newRef, newData);
-      final inquiryRef = FirebaseFirestore.instance.collection('companies').doc(_companyId).collection('inquiries').doc(inquiryId.toString());
+      final inquiryRef = FirebaseFirestore.instance
+          .collection('companies')
+          .doc(_companyId)
+          .collection('inquiries')
+          .doc(inquiryId.toString());
       batch.set(
-        inquiryRef.collection('activities').doc('quotation_revised_${newRef.id}_${currentVersion + 1}'),
+        inquiryRef
+            .collection('activities')
+            .doc('quotation_revised_${newRef.id}_${currentVersion + 1}'),
         InquiryActivityService.buildActivityData(
           companyId: _companyId!,
           inquiryId: inquiryId.toString(),
-          inquiryNumber: (data['inquiryNumber'] ?? data['inquiryRefNo'] ?? '').toString(),
+          inquiryNumber: (data['inquiryNumber'] ?? data['inquiryRefNo'] ?? '')
+              .toString(),
           type: InquiryActivityType.quotationRevised,
           title: 'Quotation Revised',
           createdByUid: _currentUserUid ?? '',
@@ -590,11 +933,13 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
       await FirebaseFirestore.instance.runTransaction((transaction) async {
         final quoteRef = _quotationCollection!.doc(docId);
         final quoteSnapshot = await transaction.get(quoteRef);
-        if (!quoteSnapshot.exists) throw Exception('Quotation no longer exists.');
+        if (!quoteSnapshot.exists)
+          throw Exception('Quotation no longer exists.');
         final data = quoteSnapshot.data() ?? <String, dynamic>{};
         final previousStatus = (data['approvalStatus'] ?? '').toString();
         if (previousStatus == status) return;
-        final mutationVersion = ((data['approvalMutationVersion'] as num?)?.toInt() ?? 0) + 1;
+        final mutationVersion =
+            ((data['approvalMutationVersion'] as num?)?.toInt() ?? 0) + 1;
         transaction.update(quoteRef, {
           'approvalStatus': status,
           if (status == 'Approved') 'status': 'Approved',
@@ -603,35 +948,47 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
           'lastEditedAt': FieldValue.serverTimestamp(),
           'lastEditedBy': _currentUserUid,
           'activities': FieldValue.arrayUnion([
-          {
-            'type': 'Approval Update',
-            'quotationId': docId,
-            'timestamp': Timestamp.now(),
-            'user': {
-              'uid': _currentUserUid,
-              'name': _currentUserName,
-              'role': _currentUserRole,
+            {
+              'type': 'Approval Update',
+              'quotationId': docId,
+              'timestamp': Timestamp.now(),
+              'user': {
+                'uid': _currentUserUid,
+                'name': _currentUserName,
+                'role': _currentUserRole,
+              },
+              'system': {
+                'platform': 'flutter',
+                'module': 'quotation_approval',
+                'version': '1.0',
+              },
+              'note': 'Approval set to $status',
             },
-            'system': {
-              'platform': 'flutter',
-              'module': 'quotation_approval',
-              'version': '1.0',
-            },
-            'note': 'Approval set to $status',
-          },
           ]),
         });
         final inquiryId = (data['inquiryId'] ?? '').toString().trim();
         if (inquiryId.isNotEmpty) {
           final approved = status == 'Approved';
-          final inquiryRef = FirebaseFirestore.instance.collection('companies').doc(_companyId).collection('inquiries').doc(inquiryId);
+          final inquiryRef = FirebaseFirestore.instance
+              .collection('companies')
+              .doc(_companyId)
+              .collection('inquiries')
+              .doc(inquiryId);
           transaction.set(
-            inquiryRef.collection('activities').doc('${approved ? 'quotation_approved' : 'quotation_rejected'}_${docId}_$mutationVersion'),
+            inquiryRef
+                .collection('activities')
+                .doc(
+                  '${approved ? 'quotation_approved' : 'quotation_rejected'}_${docId}_$mutationVersion',
+                ),
             InquiryActivityService.buildActivityData(
               companyId: _companyId!,
               inquiryId: inquiryId,
-              inquiryNumber: (data['inquiryNumber'] ?? data['inquiryRefNo'] ?? '').toString(),
-              type: approved ? InquiryActivityType.quotationApproved : InquiryActivityType.quotationRejected,
+              inquiryNumber:
+                  (data['inquiryNumber'] ?? data['inquiryRefNo'] ?? '')
+                      .toString(),
+              type: approved
+                  ? InquiryActivityType.quotationApproved
+                  : InquiryActivityType.quotationRejected,
               title: approved ? 'Quotation Approved' : 'Quotation Rejected',
               createdByUid: _currentUserUid ?? '',
               createdByName: _currentUserName,
@@ -639,10 +996,13 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
               newStatus: status,
               relatedDocumentType: 'quotation',
               relatedDocumentId: docId,
-              relatedDocumentNumber: (data['quoteNumber'] ?? data['quotationNumber'] ?? '').toString(),
+              relatedDocumentNumber:
+                  (data['quoteNumber'] ?? data['quotationNumber'] ?? '')
+                      .toString(),
               metadata: <String, dynamic>{
                 'quotationId': docId,
-                'quotationNumber': data['quoteNumber'] ?? data['quotationNumber'],
+                'quotationNumber':
+                    data['quoteNumber'] ?? data['quotationNumber'],
                 'previousStatus': previousStatus,
                 'newStatus': status,
                 'approvalMutationVersion': mutationVersion,
@@ -733,8 +1093,8 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
   }
 
   List<QueryDocumentSnapshot<Map<String, dynamic>>> _applyLocalFilters(
-      List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
-      ) {
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) {
     final search = _searchNotifier.value.trim().toLowerCase();
 
     var filtered = docs.where((doc) {
@@ -771,32 +1131,32 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
       final items = data['items'] is List ? data['items'] as List : const [];
       final itemText = items
           .map((item) {
-        if (item is Map) {
-          return [
-            item['name'],
-            item['itemName'],
-            item['description'],
-            item['model'],
-            item['hsn'],
-          ].map(_safeString).join(' ');
-        }
-        return _safeString(item);
-      })
+            if (item is Map) {
+              return [
+                item['name'],
+                item['itemName'],
+                item['description'],
+                item['model'],
+                item['hsn'],
+              ].map(_safeString).join(' ');
+            }
+            return _safeString(item);
+          })
           .join(' ')
           .toLowerCase();
 
       final matchesSearch =
           search.isEmpty ||
-              quoteNumber.contains(search) ||
-              customer.contains(search) ||
-              inquiry.contains(search) ||
-              createdByName.contains(search) ||
-              status.toLowerCase().contains(search) ||
-              grandTotal.contains(search) ||
-              itemText.contains(search);
+          quoteNumber.contains(search) ||
+          customer.contains(search) ||
+          inquiry.contains(search) ||
+          createdByName.contains(search) ||
+          status.toLowerCase().contains(search) ||
+          grandTotal.contains(search) ||
+          itemText.contains(search);
       final matchesStatus =
           _statusFilter == 'All' ||
-              status.toLowerCase() == _statusFilter.toLowerCase();
+          status.toLowerCase() == _statusFilter.toLowerCase();
 
       return matchesRole && !isDeleted && matchesSearch && matchesStatus;
     }).toList();
@@ -868,7 +1228,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                       items: _statuses
                           .map(
                             (e) => DropdownMenuItem(value: e, child: Text(e)),
-                      )
+                          )
                           .toList(),
                       onChanged: (value) {
                         setModalState(() {
@@ -887,7 +1247,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                       items: _sortOptions
                           .map(
                             (e) => DropdownMenuItem(value: e, child: Text(e)),
-                      )
+                          )
                           .toList(),
                       onChanged: (value) {
                         setModalState(() {
@@ -944,7 +1304,6 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
   bool get _hasActiveFilters =>
       _statusFilter != 'All' || _sortOption != 'Date: Newest';
 
-
   Widget _buildWorkspaceHeader({
     required String searchValue,
     required int totalQuotes,
@@ -992,8 +1351,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
             );
           }
 
-          final double searchWidth =
-          constraints.maxWidth < 1250 ? 280 : 330;
+          final double searchWidth = constraints.maxWidth < 1250 ? 280 : 330;
 
           return Row(
             children: [
@@ -1025,35 +1383,21 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
         focusNode: _searchFocusNode,
         textInputAction: TextInputAction.search,
         onChanged: _onSearchChanged,
-        style: const TextStyle(
-          fontSize: 11,
-          color: _zSlate700,
-        ),
+        style: const TextStyle(fontSize: 11, color: _zSlate700),
         decoration: InputDecoration(
           hintText: 'Search quotation, customer, inquiry, item...',
-          hintStyle: const TextStyle(
-            color: _zSlate400,
-            fontSize: 10.8,
-          ),
-          prefixIcon: const Icon(
-            Icons.search,
-            size: 14,
-            color: _zSlate400,
-          ),
+          hintStyle: const TextStyle(color: _zSlate400, fontSize: 10.8),
+          prefixIcon: const Icon(Icons.search, size: 14, color: _zSlate400),
           prefixIconConstraints: const BoxConstraints(minWidth: 30),
           suffixIconConstraints: const BoxConstraints(minWidth: 30),
           suffixIcon: searchValue.trim().isEmpty
               ? null
               : IconButton(
-            tooltip: 'Clear search',
-            icon: const Icon(
-              Icons.close,
-              size: 13,
-              color: _zSlate500,
-            ),
-            padding: EdgeInsets.zero,
-            onPressed: _clearSearch,
-          ),
+                  tooltip: 'Clear search',
+                  icon: const Icon(Icons.close, size: 13, color: _zSlate500),
+                  padding: EdgeInsets.zero,
+                  onPressed: _clearSearch,
+                ),
           isDense: true,
           filled: true,
           fillColor: const Color(0xFFFBFCFE),
@@ -1087,20 +1431,11 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        _EnterpriseQuotationKpi(
-          title: 'Total',
-          value: totalQuotes.toString(),
-        ),
+        _EnterpriseQuotationKpi(title: 'Total', value: totalQuotes.toString()),
         const SizedBox(width: 16),
-        _EnterpriseQuotationKpi(
-          title: 'Sent',
-          value: sent.toString(),
-        ),
+        _EnterpriseQuotationKpi(title: 'Sent', value: sent.toString()),
         const SizedBox(width: 16),
-        _EnterpriseQuotationKpi(
-          title: 'Approved',
-          value: approved.toString(),
-        ),
+        _EnterpriseQuotationKpi(title: 'Approved', value: approved.toString()),
         const SizedBox(width: 16),
         _EnterpriseQuotationKpi(
           title: 'Converted',
@@ -1153,11 +1488,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
               borderRadius: BorderRadius.circular(8),
               child: const Padding(
                 padding: EdgeInsets.all(1),
-                child: Icon(
-                  Icons.close,
-                  size: 11,
-                  color: _zSlate400,
-                ),
+                child: Icon(Icons.close, size: 11, color: _zSlate400),
               ),
             ),
           ],
@@ -1169,7 +1500,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
       chips.add(
         buildChip(
           'Status: $_statusFilter',
-              () => setState(() => _statusFilter = 'All'),
+          () => setState(() => _statusFilter = 'All'),
         ),
       );
     }
@@ -1178,7 +1509,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
       chips.add(
         buildChip(
           'Sort: $_sortOption',
-              () => setState(() => _sortOption = 'Date: Newest'),
+          () => setState(() => _sortOption = 'Date: Newest'),
         ),
       );
     }
@@ -1236,9 +1567,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
       ),
       decoration: const BoxDecoration(
         color: Color(0xFFF4F7FA),
-        border: Border(
-          bottom: BorderSide(color: _zSlate300, width: 0.9),
-        ),
+        border: Border(bottom: BorderSide(color: _zSlate300, width: 0.9)),
       ),
       child: const Row(
         children: [
@@ -1279,9 +1608,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
     );
   }
 
-  Widget _buildQuotationEmptyState({
-    required bool hasSearchOrFilters,
-  }) {
+  Widget _buildQuotationEmptyState({required bool hasSearchOrFilters}) {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(28),
@@ -1312,10 +1639,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                   ? 'Try changing the search text or active filters.'
                   : 'Create a quotation to begin managing your sales proposals.',
               textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 11.5,
-                color: _zSlate500,
-              ),
+              style: const TextStyle(fontSize: 11.5, color: _zSlate500),
             ),
             if (hasSearchOrFilters) ...[
               const SizedBox(height: 14),
@@ -1348,11 +1672,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
-              Icons.error_outline,
-              size: 34,
-              color: Color(0xFF9A5A5A),
-            ),
+            const Icon(Icons.error_outline, size: 34, color: Color(0xFF9A5A5A)),
             const SizedBox(height: 10),
             const Text(
               'Unable to load quotations',
@@ -1366,10 +1686,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
             Text(
               error?.toString() ?? 'Unknown data loading error.',
               textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 11,
-                color: _zSlate500,
-              ),
+              style: const TextStyle(fontSize: 11, color: _zSlate500),
             ),
           ],
         ),
@@ -1383,10 +1700,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
       return const Scaffold(
         backgroundColor: Colors.white,
         body: Center(
-          child: CircularProgressIndicator(
-            color: _zSlate400,
-            strokeWidth: 2,
-          ),
+          child: CircularProgressIndicator(color: _zSlate400, strokeWidth: 2),
         ),
       );
     }
@@ -1458,14 +1772,13 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                   converted: 0,
                 ),
                 _buildQuotationTableHeader(),
-                const Expanded(
-                  child: _QuotationSkeletonList(),
-                ),
+                const Expanded(child: _QuotationSkeletonList()),
               ],
             );
           }
 
-          final docs = snapshot.data?.docs ??
+          final docs =
+              snapshot.data?.docs ??
               <QueryDocumentSnapshot<Map<String, dynamic>>>[];
 
           return ValueListenableBuilder<String>(
@@ -1479,14 +1792,13 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
 
               for (final doc in filteredDocs) {
                 final data = doc.data();
-                final status =
-                _safeString(data['status']).toLowerCase();
-                final approvalStatus =
-                _safeString(data['approvalStatus']).toLowerCase();
+                final status = _safeString(data['status']).toLowerCase();
+                final approvalStatus = _safeString(
+                  data['approvalStatus'],
+                ).toLowerCase();
 
                 if (status == 'sent') sent++;
-                if (status == 'approved' ||
-                    approvalStatus == 'approved') {
+                if (status == 'approved' || approvalStatus == 'approved') {
                   approved++;
                 }
                 if (status == 'converted') converted++;
@@ -1507,7 +1819,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                     child: LayoutBuilder(
                       builder: (context, constraints) {
                         final double tableWidth =
-                        constraints.maxWidth < _quotationGridMinWidth
+                            constraints.maxWidth < _quotationGridMinWidth
                             ? _quotationGridMinWidth
                             : constraints.maxWidth;
 
@@ -1516,179 +1828,165 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                           child: SizedBox(
                             width: tableWidth,
                             child: Column(
-                              crossAxisAlignment:
-                              CrossAxisAlignment.stretch,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 _buildQuotationTableHeader(),
                                 Expanded(
                                   child: filteredDocs.isEmpty
                                       ? _buildQuotationEmptyState(
-                                    hasSearchOrFilters:
-                                    searchValue.trim().isNotEmpty ||
-                                        _hasActiveFilters,
-                                  )
+                                          hasSearchOrFilters:
+                                              searchValue.trim().isNotEmpty ||
+                                              _hasActiveFilters,
+                                        )
                                       : ListView.builder(
-                                    physics:
-                                    const AlwaysScrollableScrollPhysics(),
-                                    padding: const EdgeInsets.only(
-                                      bottom: 92,
-                                    ),
-                                    itemCount: filteredDocs.length,
-                                    itemBuilder: (context, index) {
-                                      final doc = filteredDocs[index];
-                                      final data = doc.data();
+                                          physics:
+                                              const AlwaysScrollableScrollPhysics(),
+                                          padding: const EdgeInsets.only(
+                                            bottom: 92,
+                                          ),
+                                          itemCount: filteredDocs.length,
+                                          itemBuilder: (context, index) {
+                                            final doc = filteredDocs[index];
+                                            final data = doc.data();
 
-                                      final String rawQNo =
-                                      _safeString(
-                                        data['quoteNumber'],
-                                      );
-                                      final String qNo =
-                                      rawQNo.isEmpty
-                                          ? 'Draft'
-                                          : rawQNo;
-                                      final String version =
-                                      _safeString(
-                                        data['version'],
-                                        fallback: '1',
-                                      );
-                                      final String customer =
-                                      _safeString(
-                                        data['clientName'] ??
-                                            data['customerName'] ??
-                                            data['companyName'],
-                                        fallback:
-                                        'Unknown Customer',
-                                      );
-                                      final String status =
-                                      _safeString(
-                                        data['status'],
-                                        fallback: 'Draft',
-                                      );
-                                      final String approval =
-                                      _safeString(
-                                        data['approvalStatus'],
-                                        fallback: 'Pending',
-                                      );
-                                      final String paymentStatus =
-                                      _safeString(
-                                        data['paymentStatus'],
-                                        fallback: 'Pending',
-                                      );
-                                      final String inquiryRef =
-                                      _safeString(
-                                        data['inquiryRefNo'] ??
-                                            data['inquiryNumber'] ??
-                                            data['inquiryId'],
-                                      );
+                                            final String rawQNo = _safeString(
+                                              data['quoteNumber'],
+                                            );
+                                            final String qNo = rawQNo.isEmpty
+                                                ? 'Draft'
+                                                : rawQNo;
+                                            final String version = _safeString(
+                                              data['version'],
+                                              fallback: '1',
+                                            );
+                                            final String customer = _safeString(
+                                              data['clientName'] ??
+                                                  data['customerName'] ??
+                                                  data['companyName'],
+                                              fallback: 'Unknown Customer',
+                                            );
+                                            final String status = _safeString(
+                                              data['status'],
+                                              fallback: 'Draft',
+                                            );
+                                            final String approval = _safeString(
+                                              data['approvalStatus'],
+                                              fallback: 'Pending',
+                                            );
+                                            final String paymentStatus =
+                                                _safeString(
+                                                  data['paymentStatus'],
+                                                  fallback: 'Pending',
+                                                );
+                                            final String inquiryRef =
+                                                _safeString(
+                                                  data['inquiryRefNo'] ??
+                                                      data['inquiryNumber'] ??
+                                                      data['inquiryId'],
+                                                );
 
-                                      final bool isCancelled =
-                                          status.toLowerCase() ==
-                                              'cancelled';
-                                      final bool isApproved =
-                                          status.toLowerCase() ==
-                                              'approved' ||
-                                              approval.toLowerCase() ==
-                                                  'approved';
-                                      final bool isConverted =
-                                          status.toLowerCase() ==
-                                              'converted';
-                                      final bool canEdit =
-                                          !isCancelled &&
-                                              !isApproved &&
-                                              !isConverted;
-                                      final bool isConverting =
-                                          _convertingDocs[doc.id] ==
-                                              true;
+                                            final bool isCancelled =
+                                                status.toLowerCase() ==
+                                                'cancelled';
+                                            final bool isApproved =
+                                                status.toLowerCase() ==
+                                                    'approved' ||
+                                                approval.toLowerCase() ==
+                                                    'approved';
+                                            final bool isConverted =
+                                                status.toLowerCase() ==
+                                                'converted';
+                                            final bool canEdit =
+                                                !isCancelled &&
+                                                !isApproved &&
+                                                !isConverted;
+                                            final bool isConverting =
+                                                _convertingDocs[doc.id] == true;
 
-                                      final String createdByUid =
-                                      _parseSafeString(
-                                        data['createdBy'],
-                                      );
-                                      final String storedCreatorName =
-                                      _safeString(
-                                        data['createdByName'],
-                                      );
+                                            final String createdByUid =
+                                                _parseSafeString(
+                                                  data['createdBy'],
+                                                );
+                                            final String storedCreatorName =
+                                                _safeString(
+                                                  data['createdByName'],
+                                                );
 
-                                      final DateTime? createdAt =
-                                      _safeTimestamp(
-                                        data['createdAt'],
-                                      )?.toDate();
-                                      final DateTime? nextFollowUp =
-                                      _safeTimestamp(
-                                        data['nextFollowUpDate'],
-                                      )?.toDate();
+                                            final DateTime? createdAt =
+                                                _safeTimestamp(
+                                                  data['createdAt'],
+                                                )?.toDate();
+                                            final DateTime? nextFollowUp =
+                                                _safeTimestamp(
+                                                  data['nextFollowUpDate'],
+                                                )?.toDate();
 
-                                      return _EnterpriseQuotationRow(
-                                        key: ValueKey(doc.id),
-                                        quotationNumber: qNo,
-                                        version: version,
-                                        customer: customer,
-                                        inquiryReference: inquiryRef,
-                                        status: status,
-                                        approvalStatus: approval,
-                                        paymentStatus: paymentStatus,
-                                        amount:
-                                        _money(data['grandTotal']),
-                                        items: data['items'] is List
-                                            ? List<dynamic>.from(
-                                          data['items'] as List,
-                                        )
-                                            : const <dynamic>[],
-                                        createdAtText:
-                                        _formatCompactDate(
-                                          createdAt,
+                                            return _EnterpriseQuotationRow(
+                                              key: ValueKey(doc.id),
+                                              quotationNumber: qNo,
+                                              version: version,
+                                              customer: customer,
+                                              inquiryReference: inquiryRef,
+                                              status: status,
+                                              approvalStatus: approval,
+                                              paymentStatus: paymentStatus,
+                                              amount: _money(
+                                                data['grandTotal'],
+                                              ),
+                                              items: data['items'] is List
+                                                  ? List<dynamic>.from(
+                                                      data['items'] as List,
+                                                    )
+                                                  : const <dynamic>[],
+                                              createdAtText: _formatCompactDate(
+                                                createdAt,
+                                              ),
+                                              followUpText: _formatCompactDate(
+                                                nextFollowUp,
+                                              ),
+                                              storedCreatorName:
+                                                  storedCreatorName,
+                                              creatorNameFuture:
+                                                  storedCreatorName.isEmpty
+                                                  ? _getUserName(createdByUid)
+                                                  : null,
+                                              canEdit: canEdit,
+                                              isCancelled: isCancelled,
+                                              isApproved: isApproved,
+                                              isConverted: isConverted,
+                                              isConverting: isConverting,
+                                              onView: () =>
+                                                  _openQuotationPreview(data),
+                                              onEmail: () =>
+                                                  _openQuotationEmail(
+                                                    doc.id,
+                                                    data,
+                                                  ),
+                                              onEdit: () =>
+                                                  _openQuotationForEdit(
+                                                    doc.id,
+                                                    data,
+                                                  ),
+                                              onApprove: () => _updateApproval(
+                                                doc.id,
+                                                'Approved',
+                                              ),
+                                              onReject: () => _updateApproval(
+                                                doc.id,
+                                                'Rejected',
+                                              ),
+                                              onConvert: () =>
+                                                  _convertToSalesOrder(
+                                                    doc.id,
+                                                    data,
+                                                  ),
+                                              onRevision: () =>
+                                                  _createRevision(doc.id, data),
+                                              onCancel: () =>
+                                                  _cancelQuotation(doc.id),
+                                            );
+                                          },
                                         ),
-                                        followUpText:
-                                        _formatCompactDate(
-                                          nextFollowUp,
-                                        ),
-                                        storedCreatorName:
-                                        storedCreatorName,
-                                        creatorNameFuture:
-                                        storedCreatorName.isEmpty
-                                            ? _getUserName(
-                                          createdByUid,
-                                        )
-                                            : null,
-                                        canEdit: canEdit,
-                                        isCancelled: isCancelled,
-                                        isApproved: isApproved,
-                                        isConverted: isConverted,
-                                        isConverting: isConverting,
-                                        onView: () =>
-                                            _openQuotationPreview(
-                                              data,
-                                            ),
-                                        onEdit: () =>
-                                            _openQuotationForEdit(
-                                              doc.id,
-                                              data,
-                                            ),
-                                        onApprove: () =>
-                                            _updateApproval(
-                                              doc.id,
-                                              'Approved',
-                                            ),
-                                        onReject: () =>
-                                            _updateApproval(
-                                              doc.id,
-                                              'Rejected',
-                                            ),
-                                        onConvert: () =>
-                                            _convertToSalesOrder(
-                                              doc.id,
-                                              data,
-                                            ),
-                                        onRevision: () =>
-                                            _createRevision(
-                                              doc.id,
-                                              data,
-                                            ),
-                                        onCancel: () =>
-                                            _cancelQuotation(doc.id),
-                                      );
-                                    },
-                                  ),
                                 ),
                               ],
                             ),
@@ -1752,19 +2050,13 @@ class _QuotationToolbarButton extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 9),
         decoration: BoxDecoration(
           color: isActive ? _zSlate100 : Colors.white,
-          border: Border.all(
-            color: isActive ? _zSlate300 : _zSlate200,
-          ),
+          border: Border.all(color: isActive ? _zSlate300 : _zSlate200),
           borderRadius: BorderRadius.circular(4),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              icon,
-              size: 13,
-              color: isActive ? _zSlate700 : _zSlate500,
-            ),
+            Icon(icon, size: 13, color: isActive ? _zSlate700 : _zSlate500),
             const SizedBox(width: 6),
             Text(
               label,
@@ -1785,10 +2077,7 @@ class _EnterpriseQuotationKpi extends StatelessWidget {
   final String title;
   final String value;
 
-  const _EnterpriseQuotationKpi({
-    required this.title,
-    required this.value,
-  });
+  const _EnterpriseQuotationKpi({required this.title, required this.value});
 
   @override
   Widget build(BuildContext context) {
@@ -1848,9 +2137,7 @@ class _QuotationSkeletonRow extends StatelessWidget {
       ),
       decoration: const BoxDecoration(
         color: Colors.white,
-        border: Border(
-          bottom: BorderSide(color: _zSlate100),
-        ),
+        border: Border(bottom: BorderSide(color: _zSlate100)),
       ),
       child: Row(
         children: [
@@ -1870,25 +2157,12 @@ class _QuotationSkeletonRow extends StatelessWidget {
             flex: _quotationAmountFlex,
             child: _buildDoubleBlock(76, 40),
           ),
-          Expanded(
-            flex: _quotationOwnerFlex,
-            child: _buildDoubleBlock(78, 42),
-          ),
-          Expanded(
-            flex: _quotationCreatedFlex,
-            child: _buildBlock(58),
-          ),
-          Expanded(
-            flex: _quotationFollowUpFlex,
-            child: _buildBlock(58),
-          ),
+          Expanded(flex: _quotationOwnerFlex, child: _buildDoubleBlock(78, 42)),
+          Expanded(flex: _quotationCreatedFlex, child: _buildBlock(58)),
+          Expanded(flex: _quotationFollowUpFlex, child: _buildBlock(58)),
           const SizedBox(
             width: _quotationGridActionWidth,
-            child: Icon(
-              Icons.more_vert,
-              size: 15,
-              color: _zSlate200,
-            ),
+            child: Icon(Icons.more_vert, size: 15, color: _zSlate200),
           ),
         ],
       ),
@@ -1908,8 +2182,7 @@ class _QuotationSkeletonRow extends StatelessWidget {
   }
 
   Widget _buildBlock(double baseWidth, {double height = 9}) {
-    final double width =
-        baseWidth * (0.76 + (index % 3) * 0.1);
+    final double width = baseWidth * (0.76 + (index % 3) * 0.1);
 
     return Container(
       width: width,
@@ -1944,6 +2217,7 @@ class _EnterpriseQuotationRow extends StatefulWidget {
   final bool isConverting;
 
   final VoidCallback onView;
+  final VoidCallback onEmail;
   final VoidCallback onEdit;
   final VoidCallback onApprove;
   final VoidCallback onReject;
@@ -1972,6 +2246,7 @@ class _EnterpriseQuotationRow extends StatefulWidget {
     required this.isConverted,
     required this.isConverting,
     required this.onView,
+    required this.onEmail,
     required this.onEdit,
     required this.onApprove,
     required this.onReject,
@@ -1985,8 +2260,7 @@ class _EnterpriseQuotationRow extends StatefulWidget {
       _EnterpriseQuotationRowState();
 }
 
-class _EnterpriseQuotationRowState
-    extends State<_EnterpriseQuotationRow> {
+class _EnterpriseQuotationRowState extends State<_EnterpriseQuotationRow> {
   bool _isHovered = false;
 
   String _safeString(dynamic value, {String fallback = ''}) {
@@ -1998,8 +2272,8 @@ class _EnterpriseQuotationRowState
   double _toDouble(dynamic value) {
     if (value is num) return value.toDouble();
     return double.tryParse(
-      value?.toString().replaceAll(',', '').trim() ?? '',
-    ) ??
+          value?.toString().replaceAll(',', '').trim() ?? '',
+        ) ??
         0;
   }
 
@@ -2076,8 +2350,9 @@ class _EnterpriseQuotationRowState
   }
 
   Widget _buildQuotationCustomerCell() {
-    final String versionSuffix =
-    widget.version.trim().isEmpty ? '' : ' v${widget.version}';
+    final String versionSuffix = widget.version.trim().isEmpty
+        ? ''
+        : ' v${widget.version}';
     final String inquiryText = widget.inquiryReference.trim().isEmpty
         ? 'Direct quotation'
         : 'Inquiry: ${widget.inquiryReference}';
@@ -2144,10 +2419,10 @@ class _EnterpriseQuotationRowState
   }
 
   Widget _buildStatusCell() {
-    final String cleanStatus =
-    widget.status.trim().isEmpty ? 'Draft' : widget.status.trim();
-    final String approval =
-    widget.approvalStatus.trim().isEmpty
+    final String cleanStatus = widget.status.trim().isEmpty
+        ? 'Draft'
+        : widget.status.trim();
+    final String approval = widget.approvalStatus.trim().isEmpty
         ? 'Pending'
         : widget.approvalStatus.trim();
 
@@ -2204,9 +2479,7 @@ class _EnterpriseQuotationRowState
                 fontSize: 9.6,
                 height: 1.05,
                 color: _statusColor(
-                  widget.isConverted
-                      ? widget.paymentStatus
-                      : approval,
+                  widget.isConverted ? widget.paymentStatus : approval,
                 ),
               ),
             ),
@@ -2222,10 +2495,7 @@ class _EnterpriseQuotationRowState
         '-',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          fontSize: 11,
-          color: _zSlate300,
-        ),
+        style: TextStyle(fontSize: 11, color: _zSlate300),
       );
     }
 
@@ -2365,8 +2635,7 @@ class _EnterpriseQuotationRowState
     if (!widget.isCancelled) {
       items.add(const PopupMenuDivider(height: 8));
 
-      final String approval =
-      widget.approvalStatus.trim().toLowerCase();
+      final String approval = widget.approvalStatus.trim().toLowerCase();
 
       if (approval != 'approved' && approval != 'rejected') {
         items.add(
@@ -2391,9 +2660,7 @@ class _EnterpriseQuotationRowState
         );
       }
 
-      if (!widget.isConverted &&
-          widget.isApproved &&
-          !widget.isConverting) {
+      if (!widget.isConverted && widget.isApproved && !widget.isConverting) {
         items.add(
           const PopupMenuItem<String>(
             value: 'convert',
@@ -2489,18 +2756,11 @@ class _EnterpriseQuotationRowState
             horizontal: _quotationGridHorizontalPadding,
           ),
           decoration: BoxDecoration(
-            color: _isHovered
-                ? const Color(0xFFFBFCFE)
-                : Colors.white,
+            color: _isHovered ? const Color(0xFFFBFCFE) : Colors.white,
             border: Border(
-              bottom: const BorderSide(
-                color: _zSlate100,
-                width: 1,
-              ),
+              bottom: const BorderSide(color: _zSlate100, width: 1),
               left: BorderSide(
-                color: _isHovered
-                    ? _zSoftHoverBorder
-                    : Colors.transparent,
+                color: _isHovered ? _zSoftHoverBorder : Colors.transparent,
                 width: 2,
               ),
             ),
@@ -2512,22 +2772,10 @@ class _EnterpriseQuotationRowState
                 flex: _quotationCustomerFlex,
                 child: _buildQuotationCustomerCell(),
               ),
-              Expanded(
-                flex: _quotationStatusFlex,
-                child: _buildStatusCell(),
-              ),
-              Expanded(
-                flex: _quotationItemsFlex,
-                child: _buildItemsCell(),
-              ),
-              Expanded(
-                flex: _quotationAmountFlex,
-                child: _buildAmountCell(),
-              ),
-              Expanded(
-                flex: _quotationOwnerFlex,
-                child: _buildCreatorCell(),
-              ),
+              Expanded(flex: _quotationStatusFlex, child: _buildStatusCell()),
+              Expanded(flex: _quotationItemsFlex, child: _buildItemsCell()),
+              Expanded(flex: _quotationAmountFlex, child: _buildAmountCell()),
+              Expanded(flex: _quotationOwnerFlex, child: _buildCreatorCell()),
               Expanded(
                 flex: _quotationCreatedFlex,
                 child: _buildDateCell(
@@ -2544,24 +2792,41 @@ class _EnterpriseQuotationRowState
               ),
               SizedBox(
                 width: _quotationGridActionWidth,
-                child: Center(
-                  child: PopupMenuButton<String>(
-                    tooltip: 'Quotation actions',
-                    padding: EdgeInsets.zero,
-                    icon: Icon(
-                      Icons.more_vert,
-                      size: 16,
-                      color: _isHovered
-                          ? _zSlate600
-                          : _zSlate400.withValues(alpha: 0.62),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    IconButton(
+                      tooltip: 'Send quotation email',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 22,
+                        minHeight: 28,
+                      ),
+                      onPressed: widget.onEmail,
+                      icon: const Icon(
+                        Icons.mail_outline,
+                        size: 15,
+                        color: _zErpPrimaryBlue,
+                      ),
                     ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(5),
-                      side: const BorderSide(color: _zSlate200),
+                    PopupMenuButton<String>(
+                      tooltip: 'Quotation actions',
+                      padding: EdgeInsets.zero,
+                      icon: Icon(
+                        Icons.more_vert,
+                        size: 16,
+                        color: _isHovered
+                            ? _zSlate600
+                            : _zSlate400.withValues(alpha: 0.62),
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(5),
+                        side: const BorderSide(color: _zSlate200),
+                      ),
+                      onSelected: _handleAction,
+                      itemBuilder: (_) => _buildActionItems(),
                     ),
-                    onSelected: _handleAction,
-                    itemBuilder: (_) => _buildActionItems(),
-                  ),
+                  ],
                 ),
               ),
             ],
@@ -2585,21 +2850,14 @@ class _QuotationMenuItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color color =
-    danger ? const Color(0xFF8A5F5F) : _zSlate700;
+    final Color color = danger ? const Color(0xFF8A5F5F) : _zSlate700;
 
     return Row(
       children: [
         Icon(icon, size: 14, color: color),
         const SizedBox(width: 8),
         Flexible(
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 11.5,
-              color: color,
-            ),
-          ),
+          child: Text(label, style: TextStyle(fontSize: 11.5, color: color)),
         ),
       ],
     );

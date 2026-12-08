@@ -47,6 +47,11 @@ app.*.map.json
 /android/app/release
 build/
 functions/.env
+.env
+.env.*
+!.env.example
+!.env.local.example
+node_modules/
 
 # Local MEMCO development backups
 .local_backups/
@@ -55,3 +60,4 @@ functions/.env
 *.bak
 *.orig
 lib/modules/memco_income_tax_calculator 2/
+functions/.secret.local
