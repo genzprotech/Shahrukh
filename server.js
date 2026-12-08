@@ -172,13 +172,21 @@ app.post("/api/email/quotation", authenticate, asyncRoute(async (req, res) => {
   res.json({ok: true, transactionId, remindersScheduled, reminderWarning});
 }));
 
+app.use("/api", (req, res) => res.status(404).json({error: "API route not found", code: "NOT_FOUND"}));
+
 app.use(express.static(path.join(__dirname, "build/web")));
 app.use((req, res) => res.sendFile(path.join(__dirname, "build/web", "index.html")));
 
 app.use((error, req, res, next) => {
   console.error("API request failed", {path: req.path, message: error.message, code: error.code});
   if (res.headersSent) return next(error);
-  const status = error.status || (error.code === "EMAIL_NOT_CONFIGURED" ? 503 : error.code === "RECONNECT_REQUIRED" ? 409 : error.code === "EXTERNAL_EMAIL_DISABLED" ? 403 : 500);
+  const statusByCode = {
+    EMAIL_NOT_CONFIGURED: 503,
+    RECONNECT_REQUIRED: 409,
+    EXTERNAL_EMAIL_DISABLED: 403,
+    INTERNAL_TEST_REQUIRED: 403,
+  };
+  const status = error.status || statusByCode[error.code] || 500;
   res.status(status).json({error: error.message, code: error.code || "REQUEST_FAILED"});
 });
 

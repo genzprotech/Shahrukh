@@ -201,13 +201,13 @@ class MicrosoftGraphService {
     if (response.status === 202 || response.status === 204) return null;
     const text = await response.text();
     const body = text ? JSON.parse(text) : null;
-    if (!response.ok) throw Object.assign(new Error(body?.error?.message || `Microsoft Graph request failed (${response.status})`), {status: response.status});
+    if (!response.ok) throw Object.assign(new Error(body?.error?.message || `Microsoft Graph request failed (${response.status})`), {status: 502, graphStatus: response.status});
     return body;
   }
 
   validateRecipients(mail, internalOnly = !this.allowExternal) {
     const addresses = [mail.to, mail.cc, mail.bcc].filter(Boolean).flatMap((value) => String(value).split(/[;,]/)).map((value) => value.trim().toLowerCase()).filter(Boolean);
-    if (!addresses.length) throw new Error("At least one recipient is required");
+    if (!addresses.length) throw Object.assign(new Error("At least one recipient is required"), {status: 400});
     if (internalOnly && addresses.some((address) => !address.endsWith("@memcoin.com"))) {
       throw Object.assign(new Error("External customer email is disabled until the internal test is approved"), {code: "EXTERNAL_EMAIL_DISABLED"});
     }

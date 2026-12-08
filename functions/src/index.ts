@@ -120,7 +120,9 @@ export const sendQuotationEmail = onCall({secrets: [gmailUser, gmailPass]}, asyn
     const sentAt = new Date();
     const next = nextQuotationReminderDate(sentAt);
     const endAt = new Date(sentAt.getTime() + 30 * 86400000);
-    await company.ref.collection("email_queue").doc(`quotation_reminder_${quotationId}`).set({companyId, quotationId, kind: "quotation_reminder", toEmail: to, ccEmail: callableString(request.data?.cc), bccEmail: callableString(request.data?.bcc), subject, body, attachments, initialSentAt: admin.firestore.Timestamp.fromDate(sentAt), scheduledAt: admin.firestore.Timestamp.fromDate(next), reminderEndAt: admin.firestore.Timestamp.fromDate(endAt), status: "pending", reminderCount: 0, createdAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
+    // Reminders are text-only. Base64 attachments (up to 8 MB) would exceed the
+    // 1 MiB Firestore document limit and fail after the email was already sent.
+    await company.ref.collection("email_queue").doc(`quotation_reminder_${quotationId}`).set({companyId, quotationId, kind: "quotation_reminder", toEmail: to, ccEmail: callableString(request.data?.cc), bccEmail: callableString(request.data?.bcc), subject, body, attachmentNames: attachments.map((item) => item.filename), initialSentAt: admin.firestore.Timestamp.fromDate(sentAt), scheduledAt: admin.firestore.Timestamp.fromDate(next), reminderEndAt: admin.firestore.Timestamp.fromDate(endAt), status: "pending", reminderCount: 0, createdAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
     await quoteRef.set({emailStatus: "delivered", emailedAt: admin.firestore.Timestamp.fromDate(sentAt), reminderCycleStartedAt: admin.firestore.Timestamp.fromDate(sentAt), nextReminderAt: admin.firestore.Timestamp.fromDate(next), remindersStopped: false}, {merge: true});
   }
   return {ok: true, historyId: historyRef.id, attachmentCount: attachments.length};
