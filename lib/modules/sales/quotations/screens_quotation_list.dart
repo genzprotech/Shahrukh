@@ -513,13 +513,18 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                           );
                           if (total + addedBytes >
                                   QuotationMailService.maxAttachmentBytes ||
+                              selected.any(
+                                (file) =>
+                                    file.size >
+                                    QuotationMailService.maxSingleAttachmentBytes,
+                              ) ||
                               attachments.length + selected.length >
                                   QuotationMailService.maxAttachments) {
                             if (context.mounted)
                               ScaffoldMessenger.of(this.context).showSnackBar(
                                 const SnackBar(
                                   content: Text(
-                                    'Use up to 10 attachments and 8 MB total.',
+                                    'Use up to 10 attachments and 15 MB total; each file must be smaller than 3 MB.',
                                   ),
                                 ),
                               );

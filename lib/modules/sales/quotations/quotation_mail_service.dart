@@ -9,7 +9,8 @@ import 'package:http/http.dart' as http;
 /// Persistence contract shared by the quotation email UI and the backend worker.
 class QuotationMailService {
   static const maxAttachments = 10;
-  static const maxAttachmentBytes = 8 * 1024 * 1024;
+  static const maxSingleAttachmentBytes = 3 * 1024 * 1024 - 1;
+  static const maxAttachmentBytes = 15 * 1024 * 1024;
   static const int reminderIntervalDays = 3;
   static const int reminderPeriodDays = 30;
 
@@ -80,7 +81,7 @@ class QuotationMailService {
         final remaining = maxAttachmentBytes - totalBytes;
         if (attachments.length >= maxAttachments - 1 || remaining <= 0) {
           throw StateError(
-            'The quotation and catalogues must fit within 10 files and 8 MB total.',
+            'The quotation and catalogues must fit within 10 files and 15 MB total.',
           );
         }
         final ref = storage.ref(path);
@@ -92,12 +93,17 @@ class QuotationMailService {
             'Catalogue ${filename.isEmpty ? ref.name : filename} could not be read.',
           );
         }
-        // Match the backend's base64 size estimate, including padding.
         final encoded = encodeAttachment(bytes);
-        totalBytes += encoded.length * 3 ~/ 4;
+        final decodedBytes = bytes.length;
+        if (decodedBytes > maxSingleAttachmentBytes) {
+          throw StateError(
+            'Catalogue ${filename.isEmpty ? ref.name : filename} must be smaller than 3 MB.',
+          );
+        }
+        totalBytes += decodedBytes;
         if (totalBytes > maxAttachmentBytes) {
           throw StateError(
-            'The quotation and catalogues must fit within 8 MB total.',
+            'The quotation and catalogues must fit within 15 MB total.',
           );
         }
         attachments.add({
@@ -165,15 +171,66 @@ class MicrosoftEmailApi {
       Uri.parse('$_baseUrl$path').replace(queryParameters: query);
 
   Map<String, dynamic> _decode(http.Response response) {
-    final data = response.body.isEmpty
-        ? <String, dynamic>{}
-        : Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+    Map<String, dynamic> data;
+    if (response.body.isEmpty) {
+      data = <String, dynamic>{};
+    } else {
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map) {
+          data = Map<String, dynamic>.from(decoded);
+        } else {
+          data = <String, dynamic>{};
+        }
+      } on FormatException {
+        if (response.statusCode == 413) {
+          throw StateError(
+            'Attachment payload is too large (HTTP 413). Keep each file smaller than 3 MB and total attachments at 15 MB or less.',
+          );
+        }
+        throw StateError(
+          'Email service returned an unexpected response (HTTP ${response.statusCode}).',
+        );
+      }
+    }
+    if (response.statusCode == 413) {
+      throw StateError(
+        (data['error'] ??
+                'Attachment payload is too large (HTTP 413). Keep each file smaller than 3 MB and total attachments at 15 MB or less.')
+            .toString(),
+      );
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw StateError(
-        (data['error'] ?? 'Email service request failed').toString(),
+        (data['error'] ??
+                'Email service request failed (HTTP ${response.statusCode}).')
+            .toString(),
       );
     }
     return data;
+  }
+
+  static void validateAttachments(List<Map<String, dynamic>> attachments) {
+    if (attachments.length > QuotationMailService.maxAttachments) {
+      throw StateError(
+        'Attachments must be ${QuotationMailService.maxAttachments} files or less.',
+      );
+    }
+    var totalBytes = 0;
+    for (final item in attachments) {
+      final encoded = (item['contentBase64'] ?? '').toString();
+      final itemBytes = encoded.isEmpty
+          ? ((item['size'] as int?) ?? 0)
+          : base64Decode(encoded).length;
+      if (itemBytes > QuotationMailService.maxSingleAttachmentBytes) {
+        final name = (item['filename'] ?? 'Attachment').toString();
+        throw StateError('$name must be smaller than 3 MB.');
+      }
+      totalBytes += itemBytes;
+    }
+    if (totalBytes > QuotationMailService.maxAttachmentBytes) {
+      throw StateError('Total attachments must be 15 MB or less.');
+    }
   }
 
   Future<Map<String, dynamic>> status(String companyId) async {
@@ -213,6 +270,7 @@ class MicrosoftEmailApi {
     required String body,
     required List<Map<String, dynamic>> attachments,
   }) async {
+    validateAttachments(attachments);
     final response = await _client.post(
       _uri('/api/email/quotation'),
       headers: await _headers(),

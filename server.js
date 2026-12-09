@@ -4,6 +4,7 @@ const express = require("express");
 const path = require("path");
 const admin = require("firebase-admin");
 const {MicrosoftGraphService} = require("./backend/microsoft_graph");
+const {validateMailPayload} = require("./backend/email_payload");
 const {QuotationReminders, holidayCalendar, cutoffFor, nextSlot} = require("./backend/quotation_reminders");
 
 function initializeFirebase() {
@@ -40,7 +41,7 @@ app.use((req, res, next) => {
   if (req.method === "OPTIONS") return res.sendStatus(204);
   next();
 });
-app.use(express.json({limit: "12mb"}));
+app.use(express.json({limit: "25mb"}));
 
 function asyncRoute(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -111,15 +112,6 @@ app.post("/api/auth/microsoft/disconnect", authenticate, asyncRoute(async (req, 
   res.json({ok: true});
 }));
 
-function validateMailPayload(body) {
-  const attachments = Array.isArray(body.attachments) ? body.attachments : [];
-  const totalBytes = attachments.reduce((sum, item) => sum + Math.floor(stringValue(item.contentBase64).length * 0.75), 0);
-  if (attachments.length > 10 || totalBytes > 8 * 1024 * 1024) throw Object.assign(new Error("Attachments must be 10 files or less and under 8 MB total"), {status: 400});
-  const mail = {to: stringValue(body.to), cc: stringValue(body.cc), bcc: stringValue(body.bcc), subject: stringValue(body.subject), body: stringValue(body.body), attachments: attachments.map((item) => ({filename: stringValue(item.filename) || "attachment", contentBase64: stringValue(item.contentBase64)}))};
-  if (!mail.to || !mail.subject || !mail.body) throw Object.assign(new Error("Recipient, subject and message are required"), {status: 400});
-  return mail;
-}
-
 async function sendAndLog({companyId, quotationId, uid, mail, kind, internalOnly, trackThread}) {
   const logRef = db.collection("companies").doc(companyId).collection("email_transactions").doc();
   await logRef.set({kind, quotationId: quotationId || null, sender: graph.sender, recipient: mail.to, cc: mail.cc, bcc: mail.bcc, subject: mail.subject, attachmentNames: mail.attachments.map((item) => item.filename), status: "sending", requestedBy: uid, attemptedAt: admin.firestore.FieldValue.serverTimestamp()});
@@ -186,6 +178,12 @@ app.use((error, req, res, next) => {
     EXTERNAL_EMAIL_DISABLED: 403,
     INTERNAL_TEST_REQUIRED: 403,
   };
+  if (error.type === "entity.too.large" || error.status === 413) {
+    return res.status(413).json({
+      error: "Attachment payload is too large. Keep each file smaller than 3 MB and total attachments at 15 MB or less.",
+      code: "PAYLOAD_TOO_LARGE",
+    });
+  }
   const status = error.status || statusByCode[error.code] || 500;
   res.status(status).json({error: error.message, code: error.code || "REQUEST_FAILED"});
 });
