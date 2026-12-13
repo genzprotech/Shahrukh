@@ -403,8 +403,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
         await QuotationMailService.loadCatalogueAttachments(
           companyId: companyId,
           items: rawItems.whereType<Map>().map(Map<String, dynamic>.from),
-          quotationBytes:
-              (attachments.first['contentBase64'] as String).length * 3 ~/ 4,
+          quotationBytes: pdfBytes.length,
         ),
       );
       if (!mounted) return;

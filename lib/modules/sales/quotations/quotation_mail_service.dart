@@ -93,7 +93,6 @@ class QuotationMailService {
             'Catalogue ${filename.isEmpty ? ref.name : filename} could not be read.',
           );
         }
-        final encoded = encodeAttachment(bytes);
         final decodedBytes = bytes.length;
         if (decodedBytes > maxSingleAttachmentBytes) {
           throw StateError(
@@ -108,7 +107,7 @@ class QuotationMailService {
         }
         attachments.add({
           'filename': filename.isEmpty ? ref.name : filename,
-          'contentBase64': encoded,
+          'contentBase64': encodeAttachment(bytes),
           'size': bytes.length,
           'isQuotation': false,
         });

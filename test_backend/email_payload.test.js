@@ -46,3 +46,10 @@ test("rejects total attachments above the configured limit", () => {
     /15 MB or less total/,
   );
 });
+
+test("rejects empty attachments", () => {
+  assert.throws(
+    () => validateMailPayload(mailPayload([{filename: "empty.pdf", contentBase64: ""}])),
+    /empty\.pdf is empty/,
+  );
+});

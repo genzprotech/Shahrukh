@@ -3173,7 +3173,7 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
         ...await QuotationMailService.loadCatalogueAttachments(
           companyId: companyId,
           items: items,
-          quotationBytes: encodedPdf.length * 3 ~/ 4,
+          quotationBytes: pdf.length,
         ),
       ];
     } catch (error) {

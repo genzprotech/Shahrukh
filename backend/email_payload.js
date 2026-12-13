@@ -38,6 +38,9 @@ function validateMailPayload(body) {
   let totalBytes = 0;
   for (const item of mailAttachments) {
     const itemBytes = base64ByteLength(item.contentBase64);
+    if (itemBytes === 0) {
+      throw badRequest(`Attachment ${item.filename} is empty`);
+    }
     if (itemBytes > MAX_SINGLE_ATTACHMENT_BYTES) {
       throw badRequest("Each attachment must be smaller than 3 MB");
     }
