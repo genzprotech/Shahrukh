@@ -184,3 +184,46 @@ test("threaded offers keep an immutable ID and reminders only reply with text", 
   await service.replyToOffer("company-1", id, to, "Skip", async () => "sales_order_recorded");
   assert.equal(requests.length, 3);
 });
+
+test("attachments too large for one Graph request are added to a draft one by one", async () => {
+  const requests = [];
+  const service = new MicrosoftGraphService({db: new FakeDb(), config, fetchImpl: async (url, options) => {
+    requests.push({url, ...options});
+    if (url.endsWith("/me/messages")) return response(201, {id: "draft-1"});
+    if (url.endsWith("/attachments")) return response(201, {id: "att"});
+    return response(202);
+  }});
+  service.getAccessToken = async () => "access";
+  const file = (name) => ({filename: name, contentBase64: Buffer.alloc(2 * 1024 * 1024).toString("base64")});
+  const id = await service.sendMail("company-1", {
+    to: "accounts@memcoin.com", subject: "Quotation", body: "Attached",
+    attachments: [file("quotation.pdf"), file("catalog.pdf")],
+  });
+  assert.equal(id, null);
+  assert.deepEqual(requests.map((item) => `${item.method} ${item.url.replace("https://graph.microsoft.com/v1.0", "")}`), [
+    "POST /me/messages",
+    "POST /me/messages/draft-1/attachments",
+    "POST /me/messages/draft-1/attachments",
+    "POST /me/messages/draft-1/send",
+  ]);
+  assert.equal(JSON.parse(requests[0].body).attachments, undefined);
+  assert.equal(JSON.parse(requests[2].body).name, "catalog.pdf");
+});
+
+test("a failed attachment upload deletes the draft instead of sending it", async () => {
+  const requests = [];
+  const service = new MicrosoftGraphService({db: new FakeDb(), config, fetchImpl: async (url, options) => {
+    requests.push({url, ...options});
+    if (url.endsWith("/me/messages")) return response(201, {id: "draft-1"});
+    if (url.endsWith("/attachments")) return response(413, {error: {message: "Request too large"}});
+    return response(204);
+  }});
+  service.getAccessToken = async () => "access";
+  const big = {filename: "big.pdf", contentBase64: Buffer.alloc(3 * 1024 * 1024 - 1).toString("base64")};
+  await assert.rejects(
+    service.sendMail("company-1", {to: "accounts@memcoin.com", subject: "Quotation", body: "Attached", attachments: [big]}),
+    /Request too large/,
+  );
+  assert.equal(requests.at(-1).method, "DELETE");
+  assert.ok(!requests.some((item) => item.url.endsWith("/send")));
+});

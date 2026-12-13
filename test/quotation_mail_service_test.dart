@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:QUIK/modules/sales/quotations/quotation_mail_service.dart';
 
@@ -21,4 +24,42 @@ void main() {
       isFalse,
     );
   });
+
+  test(
+    'validates base64 attachment sizes and the combined attachment limit',
+    () {
+      expect(
+        () => MicrosoftEmailApi.validateAttachments([
+          {
+            'filename': 'a.pdf',
+            'contentBase64': base64Encode(
+              Uint8List(QuotationMailService.maxSingleAttachmentBytes),
+            ),
+          },
+          {'filename': 'b.pdf', 'size': 2 * 1024 * 1024},
+        ]),
+        returnsNormally,
+      );
+
+      expect(
+        () => MicrosoftEmailApi.validateAttachments([
+          {
+            'filename': 'too_big.pdf',
+            'contentBase64': base64Encode(
+              Uint8List(QuotationMailService.maxSingleAttachmentBytes + 1),
+            ),
+          },
+        ]),
+        throwsStateError,
+      );
+
+      expect(
+        () => MicrosoftEmailApi.validateAttachments([
+          {'filename': 'a.pdf', 'size': 8 * 1024 * 1024},
+          {'filename': 'b.pdf', 'size': 8 * 1024 * 1024},
+        ]),
+        throwsStateError,
+      );
+    },
+  );
 }
