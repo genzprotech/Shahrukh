@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -94,21 +93,21 @@ class QuotationMailService {
             'Catalogue ${filename.isEmpty ? ref.name : filename} could not be read.',
           );
         }
-        // Match the backend's base64 size estimate, including padding.
-        final encoded = encodeAttachment(bytes);
+        final name = filename.isEmpty ? ref.name : filename;
         if (bytes.length > maxSingleAttachmentBytes) {
-          throw StateError('Each catalogue must be 20 MB or smaller.');
+          throw StateError('Catalogue $name must be 20 MB or smaller.');
         }
-        totalBytes += encoded.length * 3 ~/ 4;
+        // The backend validates decoded bytes, so count the raw file size.
+        totalBytes += bytes.length;
         if (totalBytes > maxAttachmentBytes) {
           throw StateError(
             'The quotation and catalogues must fit within 25 MB total.',
           );
         }
         attachments.add({
-          'filename': filename.isEmpty ? ref.name : filename,
-          'contentType': _contentType(filename.isEmpty ? ref.name : filename),
-          'contentBase64': encoded,
+          'filename': name,
+          'contentType': contentTypeFor(name),
+          'contentBase64': encodeAttachment(bytes),
           'size': bytes.length,
           'isQuotation': false,
         });
@@ -130,7 +129,7 @@ class QuotationMailService {
           ];
   }
 
-  static String _contentType(String filename) {
+  static String contentTypeFor(String filename) {
     switch (filename.toLowerCase().split('.').last) {
       case 'pdf':
         return 'application/pdf';
@@ -179,32 +178,6 @@ class MicrosoftEmailApi {
 
   final http.Client _client;
 
-  static const maxSingleAttachmentBytes = 20 * 1024 * 1024;
-  static const maxTotalAttachmentBytes = 25 * 1024 * 1024;
-  static const maxAttachments = 10;
-
-  static void validateAttachments(List<Map<String, dynamic>> attachments) {
-    if (attachments.length > maxAttachments) {
-      throw StateError('Attachments must be $maxAttachments files or less.');
-    }
-    var total = 0;
-    for (final item in attachments) {
-      final encoded = (item['contentBase64'] ?? '').toString();
-      final size = item['size'] is int
-          ? item['size'] as int
-          : encoded.isEmpty
-          ? 0
-          : base64Decode(encoded).length;
-      if (size > maxSingleAttachmentBytes) {
-        throw StateError('Each attachment must be 20 MB or smaller.');
-      }
-      total += size;
-    }
-    if (total > maxTotalAttachmentBytes) {
-      throw StateError('Attachments must be 25 MB or less total.');
-    }
-  }
-
   Future<Map<String, String>> _headers() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw StateError('Sign in before using Microsoft email.');
@@ -221,15 +194,66 @@ class MicrosoftEmailApi {
       Uri.parse('$_baseUrl$path').replace(queryParameters: query);
 
   Map<String, dynamic> _decode(http.Response response) {
-    final data = response.body.isEmpty
-        ? <String, dynamic>{}
-        : Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+    Map<String, dynamic> data;
+    if (response.body.isEmpty) {
+      data = <String, dynamic>{};
+    } else {
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map) {
+          data = Map<String, dynamic>.from(decoded);
+        } else {
+          data = <String, dynamic>{};
+        }
+      } on FormatException {
+        if (response.statusCode == 413) {
+          throw StateError(
+            'Attachment payload is too large (HTTP 413). Keep each file at 20 MB or less and total attachments at 25 MB or less.',
+          );
+        }
+        throw StateError(
+          'Email service returned an unexpected response (HTTP ${response.statusCode}).',
+        );
+      }
+    }
+    if (response.statusCode == 413) {
+      throw StateError(
+        (data['error'] ??
+                'Attachment payload is too large (HTTP 413). Keep each file at 20 MB or less and total attachments at 25 MB or less.')
+            .toString(),
+      );
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw StateError(
-        (data['error'] ?? 'Email service request failed').toString(),
+        (data['error'] ??
+                'Email service request failed (HTTP ${response.statusCode}).')
+            .toString(),
       );
     }
     return data;
+  }
+
+  static void validateAttachments(List<Map<String, dynamic>> attachments) {
+    if (attachments.length > QuotationMailService.maxAttachments) {
+      throw StateError(
+        'Attachments must be ${QuotationMailService.maxAttachments} files or less.',
+      );
+    }
+    var totalBytes = 0;
+    for (final item in attachments) {
+      final encoded = (item['contentBase64'] ?? '').toString();
+      final itemBytes = encoded.isEmpty
+          ? ((item['size'] as int?) ?? 0)
+          : base64Decode(encoded).length;
+      if (itemBytes > QuotationMailService.maxSingleAttachmentBytes) {
+        final name = (item['filename'] ?? 'Attachment').toString();
+        throw StateError('$name must be 20 MB or smaller.');
+      }
+      totalBytes += itemBytes;
+    }
+    if (totalBytes > QuotationMailService.maxAttachmentBytes) {
+      throw StateError('Total attachments must be 25 MB or less.');
+    }
   }
 
   Future<Map<String, dynamic>> status(String companyId) async {

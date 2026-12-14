@@ -3161,8 +3161,9 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
         );
       }
       connectedMailbox = (mailStatus['mailbox'] ?? '').toString().trim();
-      if (connectedMailbox.isEmpty)
+      if (connectedMailbox.isEmpty) {
         throw StateError('Connected Microsoft mailbox was not returned.');
+      }
     } catch (error) {
       _showSnack(error.toString(), isError: true);
       return;
@@ -3189,7 +3190,7 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
         ...await QuotationMailService.loadCatalogueAttachments(
           companyId: companyId,
           items: items,
-          quotationBytes: encodedPdf.length * 3 ~/ 4,
+          quotationBytes: pdf.length,
         ),
       ];
     } catch (error) {

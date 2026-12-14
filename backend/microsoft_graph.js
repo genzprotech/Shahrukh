@@ -2,8 +2,20 @@ const crypto = require("crypto");
 
 const GRAPH_ROOT = "https://graph.microsoft.com/v1.0";
 const AUTHORIZED_SENDER = "memcosarfaraz@memcoin.com";
+// Graph rejects REST requests over 4 MB. Files under 3 MB can be sent inline or
+// posted to a draft one at a time; larger files need an attachment upload session.
 const DIRECT_ATTACHMENT_LIMIT = 3 * 1024 * 1024;
+const INLINE_ATTACHMENT_BYTES = Math.floor(2.5 * 1024 * 1024);
+// Upload session chunks must be a multiple of 320 KiB and under 4 MB.
 const UPLOAD_CHUNK_SIZE = 320 * 1024 * 10;
+
+function decodedBytes(item) {
+  return Buffer.byteLength(item.contentBase64 || "", "base64");
+}
+
+function fileAttachment(item) {
+  return {"@odata.type": "#microsoft.graph.fileAttachment", name: item.filename, contentType: item.contentType || "application/octet-stream", contentBytes: item.contentBase64};
+}
 
 function required(value, name) {
   if (!value) throw new Error(`${name} is not configured`);
@@ -232,10 +244,11 @@ class MicrosoftGraphService {
     return body;
   }
 
-  async uploadLargeAttachment(draftId, attachment, accessToken) {
+  async uploadLargeAttachment(draftId, attachment, accessToken, headers = {}) {
     const bytes = Buffer.from(attachment.contentBase64, "base64");
     const session = await this.graphRequest(`/me/messages/${encodeURIComponent(draftId)}/attachments/createUploadSession`, accessToken, {
       method: "POST",
+      headers,
       body: JSON.stringify({AttachmentItem: {
         attachmentType: "file",
         name: attachment.filename,
@@ -304,31 +317,42 @@ class MicrosoftGraphService {
     await this.assertSendAllowed(companyId, mail, internalOnly);
     const accessToken = await this.getAccessToken(companyId);
     const attachments = mail.attachments || [];
-    const smallAttachments = attachments.filter((item) => Buffer.from(item.contentBase64, "base64").length <= DIRECT_ATTACHMENT_LIMIT);
-    const largeAttachments = attachments.filter((item) => Buffer.from(item.contentBase64, "base64").length > DIRECT_ATTACHMENT_LIMIT);
+    const smallAttachments = attachments.filter((item) => decodedBytes(item) < DIRECT_ATTACHMENT_LIMIT);
+    const largeAttachments = attachments.filter((item) => decodedBytes(item) >= DIRECT_ATTACHMENT_LIMIT);
+    // Small files ride along in the first request when they fit; otherwise each is
+    // posted to the draft separately so no single Graph request exceeds 4 MB.
+    const inline = smallAttachments.reduce((sum, item) => sum + decodedBytes(item), 0) <= INLINE_ATTACHMENT_BYTES;
     const message = {
       subject: mail.subject,
       body: {contentType: "Text", content: mail.body},
       toRecipients: this.recipients(mail.to),
       ccRecipients: this.recipients(mail.cc),
       bccRecipients: this.recipients(mail.bcc),
-      attachments: smallAttachments.map((item) => ({"@odata.type": "#microsoft.graph.fileAttachment", name: item.filename, contentType: item.contentType || "application/octet-stream", contentBytes: item.contentBase64})),
+      ...(inline ? {attachments: smallAttachments.map(fileAttachment)} : {}),
     };
-    if (!largeAttachments.length && !trackThread) {
+    if (inline && !largeAttachments.length && !trackThread) {
       await this.graphRequest("/me/sendMail", accessToken, {method: "POST", body: JSON.stringify({message, saveToSentItems: true})});
       return null;
     }
+    const headers = {Prefer: 'IdType="ImmutableId"'};
     let draftId;
     try {
-      const draft = await this.graphRequest("/me/messages", accessToken, {method: "POST", headers: {Prefer: 'IdType="ImmutableId"'}, body: JSON.stringify(message)});
+      const draft = await this.graphRequest("/me/messages", accessToken, {method: "POST", headers, body: JSON.stringify(message)});
       draftId = draft?.id;
-      if (!draftId) throw new Error("Outlook did not return a draft message reference");
-      for (const attachment of largeAttachments) await this.uploadLargeAttachment(draftId, attachment, accessToken);
-      await this.graphRequest(`/me/messages/${encodeURIComponent(draftId)}/send`, accessToken, {method: "POST", headers: {Prefer: 'IdType="ImmutableId"'}});
+      if (!draftId) throw new Error(trackThread ? "Outlook did not return an offer message reference" : "Outlook did not return a draft message reference");
+      const draftPath = `/me/messages/${encodeURIComponent(draftId)}`;
+      if (!inline) {
+        for (const attachment of smallAttachments) {
+          await this.graphRequest(`${draftPath}/attachments`, accessToken, {method: "POST", headers, body: JSON.stringify(fileAttachment(attachment))});
+        }
+      }
+      for (const attachment of largeAttachments) await this.uploadLargeAttachment(draftId, attachment, accessToken, headers);
+      await this.graphRequest(`${draftPath}/send`, accessToken, {method: "POST", headers});
       return trackThread ? draftId : null;
     } catch (error) {
+      // Do not leave a half-built draft in the mailbox.
       if (draftId) {
-        try { await this.graphRequest(`/me/messages/${encodeURIComponent(draftId)}`, accessToken, {method: "DELETE"}); } catch (_) { /* best effort cleanup */ }
+        await this.graphRequest(`/me/messages/${encodeURIComponent(draftId)}`, accessToken, {method: "DELETE", headers}).catch(() => {});
       }
       throw error;
     }
@@ -370,4 +394,4 @@ class MicrosoftGraphService {
   }
 }
 
-module.exports = {MicrosoftGraphService, encryptJson, decryptJson, base64Url, sha256};
+module.exports = {MicrosoftGraphService, DIRECT_ATTACHMENT_LIMIT, INLINE_ATTACHMENT_BYTES, encryptJson, decryptJson, base64Url, sha256};

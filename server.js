@@ -237,6 +237,12 @@ app.use((error, req, res, next) => {
     LOCAL_EMAIL_RECIPIENT_NOT_ALLOWED: 403,
     MAIL_READWRITE_REQUIRED: 409,
   };
+  if (error.type === "entity.too.large" || error.status === 413) {
+    return res.status(413).json({
+      error: "Attachment payload is too large. Keep each file at 20 MB or less and total attachments at 25 MB or less.",
+      code: "PAYLOAD_TOO_LARGE",
+    });
+  }
   const status = error.status || statusByCode[error.code] || 500;
   res.status(status).json({error: error.message, code: error.code || "REQUEST_FAILED"});
 });

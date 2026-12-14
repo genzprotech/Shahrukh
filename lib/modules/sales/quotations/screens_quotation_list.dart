@@ -54,23 +54,6 @@ class ScreensQuotationList extends StatefulWidget {
 }
 
 class _ScreensQuotationListState extends State<ScreensQuotationList> {
-  String _attachmentContentType(String filename) {
-    switch (filename.toLowerCase().split('.').last) {
-      case 'pdf':
-        return 'application/pdf';
-      case 'xlsx':
-        return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-      case 'xls':
-        return 'application/vnd.ms-excel';
-      case 'docx':
-        return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-      case 'doc':
-        return 'application/msword';
-      default:
-        return 'application/octet-stream';
-    }
-  }
-
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
   Timer? _searchDebounce;
@@ -398,8 +381,9 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
         );
       }
       final connectedMailbox = (mailStatus['mailbox'] ?? '').toString().trim();
-      if (connectedMailbox.isEmpty)
+      if (connectedMailbox.isEmpty) {
         throw StateError('Connected Microsoft mailbox was not returned.');
+      }
       final safeData = Map<String, dynamic>.from(data);
       final rawItems = safeData['items'] is List
           ? safeData['items'] as List
@@ -430,8 +414,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
         await QuotationMailService.loadCatalogueAttachments(
           companyId: companyId,
           items: rawItems.whereType<Map>().map(Map<String, dynamic>.from),
-          quotationBytes:
-              (attachments.first['contentBase64'] as String).length * 3 ~/ 4,
+          quotationBytes: pdfBytes.length,
         ),
       );
       if (!mounted) return;
@@ -550,6 +533,12 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                           );
                           if (total + addedBytes >
                                   QuotationMailService.maxAttachmentBytes ||
+                              selected.any(
+                                (file) =>
+                                    file.size >
+                                    QuotationMailService
+                                        .maxSingleAttachmentBytes,
+                              ) ||
                               attachments.length + selected.length >
                                   QuotationMailService.maxAttachments) {
                             if (context.mounted)
@@ -567,9 +556,10 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                               selected.map(
                                 (file) => {
                                   'filename': file.name,
-                                  'contentType': _attachmentContentType(
-                                    file.name,
-                                  ),
+                                  'contentType':
+                                      QuotationMailService.contentTypeFor(
+                                        file.name,
+                                      ),
                                   'contentBase64':
                                       QuotationMailService.encodeAttachment(
                                         file.bytes!,

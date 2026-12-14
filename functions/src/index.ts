@@ -11,7 +11,9 @@ const functionsEmulator = process.env.FUNCTIONS_EMULATOR === "true";
 if (functionsEmulator && process.env.GCLOUD_PROJECT !== LOCAL_PROJECT_ID) {
   throw new Error(`Functions emulator must use ${LOCAL_PROJECT_ID}; refusing to initialize ${process.env.GCLOUD_PROJECT || "an unknown project"}`);
 }
-admin.initializeApp({projectId: process.env.GCLOUD_PROJECT || LOCAL_PROJECT_ID});
+// Only pin the project ID in the emulator; deployed functions use the runtime project.
+if (functionsEmulator) admin.initializeApp({projectId: LOCAL_PROJECT_ID});
+else admin.initializeApp();
 const db = admin.firestore();
 
 function assertLocalEmailDisabled(): void {
