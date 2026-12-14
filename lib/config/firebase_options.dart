@@ -16,6 +16,11 @@ import 'package:flutter/foundation.dart'
 /// ```
 class DefaultFirebaseOptions {
   static FirebaseOptions get currentPlatform {
+    final localWeb =
+        const bool.fromEnvironment('USE_FIREBASE_EMULATORS') ||
+        (kIsWeb &&
+            (Uri.base.host == 'localhost' || Uri.base.host == '127.0.0.1'));
+    if (kIsWeb && localWeb) return localWebOptions;
     if (kIsWeb) {
       return web;
     }
@@ -39,6 +44,15 @@ class DefaultFirebaseOptions {
         );
     }
   }
+
+  static const FirebaseOptions localWebOptions = FirebaseOptions(
+    apiKey: 'local-emulator-api-key',
+    appId: '1:000000000000:web:memco-erp-local',
+    messagingSenderId: '000000000000',
+    projectId: 'memco-erp-local',
+    authDomain: 'memco-erp-local.firebaseapp.com',
+    storageBucket: 'memco-erp-local.appspot.com',
+  );
 
   static const FirebaseOptions web = FirebaseOptions(
     apiKey: 'AIzaSyCaxta_H6fvn3VCfM8Ad3RRDQhH8ZLUziM',
@@ -83,5 +97,4 @@ class DefaultFirebaseOptions {
     authDomain: 'salman-1ce8f.firebaseapp.com',
     storageBucket: 'salman-1ce8f.firebasestorage.app',
   );
-
 }

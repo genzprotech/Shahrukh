@@ -1,6 +1,9 @@
 const crypto = require("crypto");
 
 const GRAPH_ROOT = "https://graph.microsoft.com/v1.0";
+const AUTHORIZED_SENDER = "memcosarfaraz@memcoin.com";
+const DIRECT_ATTACHMENT_LIMIT = 3 * 1024 * 1024;
+const UPLOAD_CHUNK_SIZE = 320 * 1024 * 10;
 
 function required(value, name) {
   if (!value) throw new Error(`${name} is not configured`);
@@ -38,16 +41,23 @@ function decryptJson(value, keyValue) {
 class MicrosoftGraphService {
   constructor({db, fetchImpl = fetch, now = () => Date.now(), config = process.env}) {
     this.db = db;
+    this.config = config;
     this.fetch = fetchImpl;
     this.now = now;
     this.clientId = config.MICROSOFT_CLIENT_ID || "25210be3-7c29-4a84-843d-06453b4949e4";
     this.tenantId = config.MICROSOFT_TENANT_ID || "01aaa803-0b30-46bb-9442-ec0a27d7f03e";
     this.redirectUri = config.MICROSOFT_REDIRECT_URI || "https://erp.memcoin.com/api/auth/microsoft/callback";
-    this.sender = (config.MICROSOFT_SENDER || "memcosarfaraz@memcoin.com").toLowerCase();
+    this.sender = AUTHORIZED_SENDER;
     this.clientSecret = config.MICROSOFT_CLIENT_SECRET;
     this.encryptionKey = config.MICROSOFT_TOKEN_ENCRYPTION_KEY;
     this.allowExternal = config.MICROSOFT_EMAIL_ALLOW_EXTERNAL === "true";
-    this.internalTestRecipient = (config.MICROSOFT_INTERNAL_TEST_RECIPIENT || this.sender).toLowerCase();
+    this.localEmailTestEnabled = config.APP_ENV === "local" && config.LOCAL_EMAIL_TEST_ENABLED === "true";
+    this.localEmailTestRecipient = String(config.LOCAL_EMAIL_TEST_RECIPIENT || "").trim().toLowerCase();
+    this.internalTestRecipient = (config.APP_ENV === "local" && this.localEmailTestRecipient
+      ? this.localEmailTestRecipient
+      : (config.MICROSOFT_INTERNAL_TEST_RECIPIENT || this.sender)).toLowerCase();
+    this.memcoCompanyId = String(config.MEMCO_COMPANY_ID || "").trim();
+    this.largeAttachmentSupportEnabled = config.MICROSOFT_LARGE_ATTACHMENTS_ENABLED !== "false";
     this.reminderCompanyId = config.QUOTATION_REMINDERS_ENABLED === "true" ? config.MEMCO_COMPANY_ID : null;
   }
 
@@ -56,8 +66,18 @@ class MicrosoftGraphService {
   }
 
   scopes(companyId) {
+    const needsReadWrite = this.largeAttachmentSupportEnabled && companyId === this.memcoCompanyId;
+    const needsReminderScopes = companyId === this.reminderCompanyId;
     return "openid profile User.Read Mail.Send offline_access" +
-      (companyId === this.reminderCompanyId ? " Mail.ReadWrite" : "");
+      (needsReadWrite || needsReminderScopes ? " Mail.ReadWrite" : "");
+  }
+
+  requiresReadWrite(companyId) {
+    return this.largeAttachmentSupportEnabled && companyId === this.memcoCompanyId;
+  }
+
+  hasScope(tokens, scope) {
+    return String(tokens?.scope || "").toLowerCase().split(/\s+/).includes(scope.toLowerCase());
   }
 
   configurationIssues() {
@@ -132,8 +152,8 @@ class MicrosoftGraphService {
     });
     const grantedScopes = String(tokens.scope || "").toLowerCase().split(/\s+/);
     if (!grantedScopes.includes("mail.send")) throw new Error("Microsoft did not grant delegated Mail.Send permission");
-    if (pending.companyId === this.reminderCompanyId && !grantedScopes.includes("mail.readwrite")) {
-      throw new Error("Microsoft did not grant delegated Mail.ReadWrite for threaded quotation reminders");
+    if (this.requiresReadWrite(pending.companyId) && !grantedScopes.includes("mail.readwrite")) {
+      throw Object.assign(new Error("Large attachment support requires delegated Microsoft Graph Mail.ReadWrite. Reconnect Outlook and grant this permission."), {code: "MAIL_READWRITE_REQUIRED"});
     }
     const profile = await this.graphRequest("/me?$select=mail,userPrincipalName", tokens.access_token);
     const connectedMailbox = String(profile.mail || profile.userPrincipalName || "").toLowerCase();
@@ -144,6 +164,7 @@ class MicrosoftGraphService {
       status: "connected",
       requiresReconnect: false,
       tokens: encryptJson(tokens, this.encryptionKey),
+      grantedScopes: grantedScopes.filter(Boolean),
       accessTokenExpiresAt: new Date(this.now() + Number(tokens.expires_in || 3600) * 1000),
       connectedAt: new Date(this.now()),
       updatedAt: new Date(this.now()),
@@ -173,6 +194,9 @@ class MicrosoftGraphService {
       throw Object.assign(new Error(`Only ${this.sender} may send ERP email`), {code: "RECONNECT_REQUIRED"});
     }
     const tokens = decryptJson(connection.tokens, this.encryptionKey);
+    if (this.requiresReadWrite(companyId) && !this.hasScope(tokens, "mail.readwrite")) {
+      throw Object.assign(new Error("Large attachment support requires delegated Microsoft Graph Mail.ReadWrite. Reconnect Outlook and grant this permission."), {code: "MAIL_READWRITE_REQUIRED", status: 409});
+    }
     const expiresAt = new Date(connection.accessTokenExpiresAt.toDate ? connection.accessTokenExpiresAt.toDate() : connection.accessTokenExpiresAt).getTime();
     if (expiresAt > this.now() + 120000) return tokens.access_token;
     try {
@@ -182,9 +206,12 @@ class MicrosoftGraphService {
         client_secret: required(this.clientSecret, "MICROSOFT_CLIENT_SECRET"),
         redirect_uri: this.redirectUri,
         refresh_token: required(tokens.refresh_token, "Microsoft refresh token"),
-        scope: tokens.scope || this.scopes(companyId),
+        scope: this.scopes(companyId),
       });
       const merged = {...tokens, ...refreshed, refresh_token: refreshed.refresh_token || tokens.refresh_token};
+      if (this.requiresReadWrite(companyId) && !this.hasScope(merged, "mail.readwrite")) {
+        throw Object.assign(new Error("Microsoft token refresh did not preserve delegated Mail.ReadWrite. Reconnect Outlook."), {code: "MAIL_READWRITE_REQUIRED", status: 409});
+      }
       await ref.set({tokens: encryptJson(merged, this.encryptionKey), accessTokenExpiresAt: new Date(this.now() + Number(merged.expires_in || 3600) * 1000), updatedAt: new Date(this.now()), requiresReconnect: false}, {merge: true});
       return merged.access_token;
     } catch (error) {
@@ -205,9 +232,43 @@ class MicrosoftGraphService {
     return body;
   }
 
+  async uploadLargeAttachment(draftId, attachment, accessToken) {
+    const bytes = Buffer.from(attachment.contentBase64, "base64");
+    const session = await this.graphRequest(`/me/messages/${encodeURIComponent(draftId)}/attachments/createUploadSession`, accessToken, {
+      method: "POST",
+      body: JSON.stringify({AttachmentItem: {
+        attachmentType: "file",
+        name: attachment.filename,
+        size: bytes.length,
+        contentType: attachment.contentType || "application/octet-stream",
+      }}),
+    });
+    if (!session?.uploadUrl) throw new Error("Microsoft Graph did not return an attachment upload URL");
+    for (let offset = 0; offset < bytes.length; offset += UPLOAD_CHUNK_SIZE) {
+      const end = Math.min(offset + UPLOAD_CHUNK_SIZE, bytes.length) - 1;
+      const response = await this.fetch(session.uploadUrl, {
+        method: "PUT",
+        headers: {
+          "Content-Length": String(end - offset + 1),
+          "Content-Range": `bytes ${offset}-${end}/${bytes.length}`,
+          "Content-Type": "application/octet-stream",
+        },
+        body: bytes.subarray(offset, end + 1),
+      });
+      if (!response.ok) {
+        const detail = response.status === 404 || response.status === 410 ? "Microsoft Graph attachment upload session expired" : `Microsoft Graph attachment upload failed (${response.status})`;
+        throw Object.assign(new Error(detail), {code: response.status === 404 || response.status === 410 ? "UPLOAD_SESSION_EXPIRED" : "UPLOAD_FAILED", graphStatus: response.status});
+      }
+    }
+  }
+
   validateRecipients(mail, internalOnly = !this.allowExternal) {
     const addresses = [mail.to, mail.cc, mail.bcc].filter(Boolean).flatMap((value) => String(value).split(/[;,]/)).map((value) => value.trim().toLowerCase()).filter(Boolean);
     if (!addresses.length) throw Object.assign(new Error("At least one recipient is required"), {status: 400});
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (addresses.some((address) => !emailPattern.test(address))) {
+      throw Object.assign(new Error("Every recipient must be a valid email address"), {status: 400});
+    }
     if (internalOnly && addresses.some((address) => !address.endsWith("@memcoin.com"))) {
       throw Object.assign(new Error("External customer email is disabled until the internal test is approved"), {code: "EXTERNAL_EMAIL_DISABLED"});
     }
@@ -219,6 +280,16 @@ class MicrosoftGraphService {
 
   async assertSendAllowed(companyId, mail, internalOnly) {
     const addresses = [mail.to, mail.cc, mail.bcc].filter(Boolean).flatMap((value) => String(value).split(/[;,]/)).map((value) => value.trim().toLowerCase()).filter(Boolean);
+    if (this.config?.APP_ENV === "local") {
+      this.validateRecipients(mail, false);
+      if (!this.localEmailTestEnabled) {
+        throw Object.assign(new Error("Local email testing is disabled; no message was sent"), {code: "LOCAL_EMAIL_DISABLED", status: 403});
+      }
+      if (!this.localEmailTestRecipient || addresses.length === 0 || addresses.some((address) => address !== this.localEmailTestRecipient)) {
+        throw Object.assign(new Error("Every To, Cc and Bcc address must exactly match LOCAL_EMAIL_TEST_RECIPIENT"), {code: "LOCAL_EMAIL_RECIPIENT_NOT_ALLOWED", status: 403});
+      }
+      return;
+    }
     const hasExternalRecipient = addresses.some((address) => !address.endsWith("@memcoin.com"));
     this.validateRecipients(mail, internalOnly === true || !this.allowExternal);
     if (hasExternalRecipient) {
@@ -232,23 +303,35 @@ class MicrosoftGraphService {
   async sendMail(companyId, mail, {internalOnly, trackThread = false} = {}) {
     await this.assertSendAllowed(companyId, mail, internalOnly);
     const accessToken = await this.getAccessToken(companyId);
+    const attachments = mail.attachments || [];
+    const smallAttachments = attachments.filter((item) => Buffer.from(item.contentBase64, "base64").length <= DIRECT_ATTACHMENT_LIMIT);
+    const largeAttachments = attachments.filter((item) => Buffer.from(item.contentBase64, "base64").length > DIRECT_ATTACHMENT_LIMIT);
     const message = {
       subject: mail.subject,
       body: {contentType: "Text", content: mail.body},
       toRecipients: this.recipients(mail.to),
       ccRecipients: this.recipients(mail.cc),
       bccRecipients: this.recipients(mail.bcc),
-      attachments: (mail.attachments || []).map((item) => ({"@odata.type": "#microsoft.graph.fileAttachment", name: item.filename, contentBytes: item.contentBase64})),
+      attachments: smallAttachments.map((item) => ({"@odata.type": "#microsoft.graph.fileAttachment", name: item.filename, contentType: item.contentType || "application/octet-stream", contentBytes: item.contentBase64})),
     };
-    if (!trackThread) {
+    if (!largeAttachments.length && !trackThread) {
       await this.graphRequest("/me/sendMail", accessToken, {method: "POST", body: JSON.stringify({message, saveToSentItems: true})});
       return null;
     }
-    const headers = {Prefer: 'IdType="ImmutableId"'};
-    const draft = await this.graphRequest("/me/messages", accessToken, {method: "POST", headers, body: JSON.stringify(message)});
-    if (!draft?.id) throw new Error("Outlook did not return an offer message reference");
-    await this.graphRequest(`/me/messages/${encodeURIComponent(draft.id)}/send`, accessToken, {method: "POST", headers});
-    return draft.id;
+    let draftId;
+    try {
+      const draft = await this.graphRequest("/me/messages", accessToken, {method: "POST", headers: {Prefer: 'IdType="ImmutableId"'}, body: JSON.stringify(message)});
+      draftId = draft?.id;
+      if (!draftId) throw new Error("Outlook did not return a draft message reference");
+      for (const attachment of largeAttachments) await this.uploadLargeAttachment(draftId, attachment, accessToken);
+      await this.graphRequest(`/me/messages/${encodeURIComponent(draftId)}/send`, accessToken, {method: "POST", headers: {Prefer: 'IdType="ImmutableId"'}});
+      return trackThread ? draftId : null;
+    } catch (error) {
+      if (draftId) {
+        try { await this.graphRequest(`/me/messages/${encodeURIComponent(draftId)}`, accessToken, {method: "DELETE"}); } catch (_) { /* best effort cleanup */ }
+      }
+      throw error;
+    }
   }
 
   async replyToOffer(companyId, messageId, to, comment, beforeSend) {
@@ -274,7 +357,16 @@ class MicrosoftGraphService {
     const snapshot = await this.connectionRef(companyId).get();
     if (!snapshot.exists) return {connected: false, requiresReconnect: false, mailbox: this.sender, configured: true};
     const data = snapshot.data();
-    return {connected: data.status === "connected" && data.requiresReconnect !== true, requiresReconnect: data.requiresReconnect === true, mailbox: data.mailbox || this.sender, connectedAt: data.connectedAt || null, configured: true};
+    let missingReadWrite = false;
+    if (this.requiresReadWrite(companyId)) {
+      try {
+        const tokens = decryptJson(data.tokens, this.encryptionKey);
+        missingReadWrite = !this.hasScope(tokens, "mail.readwrite");
+      } catch (_) {
+        missingReadWrite = true;
+      }
+    }
+    return {connected: data.status === "connected" && data.requiresReconnect !== true && !missingReadWrite, requiresReconnect: data.requiresReconnect === true || missingReadWrite, mailbox: data.mailbox || this.sender, connectedAt: data.connectedAt || null, configured: true};
   }
 }
 

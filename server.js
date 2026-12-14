@@ -1,19 +1,63 @@
-require("dotenv").config({path: process.env.ENV_FILE || ".env.local"});
+require("dotenv").config({path: process.env.ENV_FILE || (process.env.APP_ENV === "local" ? ".env.local" : ".env")});
 
 const express = require("express");
 const path = require("path");
 const admin = require("firebase-admin");
+const {validateMailPayload} = require("./backend/email_payload");
 const {MicrosoftGraphService} = require("./backend/microsoft_graph");
 const {QuotationReminders, holidayCalendar, cutoffFor, nextSlot} = require("./backend/quotation_reminders");
 
 function initializeFirebase() {
   if (admin.apps.length) return admin.app();
   const rawCredential = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-  const options = rawCredential ? {credential: admin.credential.cert(JSON.parse(rawCredential))} : {credential: admin.credential.applicationDefault()};
-  if (process.env.FIREBASE_PROJECT_ID) options.projectId = process.env.FIREBASE_PROJECT_ID;
-  return admin.initializeApp(options);
+  let credential;
+  let credentialProjectId = "";
+  if (rawCredential) {
+    let serviceAccount;
+    try {
+      serviceAccount = JSON.parse(rawCredential);
+    } catch (error) {
+      throw new Error(`FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON: ${error.message}`);
+    }
+    credentialProjectId = stringValue(serviceAccount.project_id);
+    credential = admin.credential.cert(serviceAccount);
+  } else if (process.env.APP_ENV === "local" && process.env.FIRESTORE_EMULATOR_HOST) {
+    credential = null;
+  } else {
+    credential = admin.credential.applicationDefault();
+  }
+  const configuredProjectId = stringValue(process.env.FIREBASE_PROJECT_ID);
+  if (configuredProjectId && credentialProjectId && configuredProjectId !== credentialProjectId) {
+    throw new Error(`Firebase project mismatch: FIREBASE_PROJECT_ID=${configuredProjectId}, service-account project_id=${credentialProjectId}`);
+  }
+  const options = {...(credential ? {credential} : {}), ...(configuredProjectId ? {projectId: configuredProjectId} : {})};
+  const app = admin.initializeApp(options);
+  console.info("Firebase Admin initialized", {
+    projectId: app.options.projectId || credentialProjectId || "application-default",
+    credentialSource: rawCredential ? "FIREBASE_SERVICE_ACCOUNT_JSON" : "application-default",
+  });
+  return app;
 }
 
+function assertLocalIsolation() {
+  if (process.env.APP_ENV !== "local") return;
+  if (stringValue(process.env.FIREBASE_SERVICE_ACCOUNT_JSON)) {
+    throw new Error("Local mode refuses FIREBASE_SERVICE_ACCOUNT_JSON; use Firebase emulators without production credentials");
+  }
+  const missing = ["FIRESTORE_EMULATOR_HOST", "FIREBASE_AUTH_EMULATOR_HOST"]
+    .filter((name) => !stringValue(process.env[name]));
+  if (missing.length) {
+    throw new Error(`Local mode requires Firebase emulators: ${missing.join(", ")}`);
+  }
+  if (process.env.MICROSOFT_EMAIL_ALLOW_EXTERNAL === "true") {
+    throw new Error("Local mode cannot enable external customer email delivery");
+  }
+  if (process.env.QUOTATION_REMINDERS_ENABLED === "true") {
+    throw new Error("Local mode cannot enable quotation reminders");
+  }
+}
+
+assertLocalIsolation();
 initializeFirebase();
 const db = admin.firestore();
 const graph = new MicrosoftGraphService({db});
@@ -40,7 +84,9 @@ app.use((req, res, next) => {
   if (req.method === "OPTIONS") return res.sendStatus(204);
   next();
 });
-app.use(express.json({limit: "12mb"}));
+// Base64 expands binary data by roughly 4/3. 25 MiB of attachments plus the
+// message envelope therefore needs a request limit above 33 MiB.
+app.use(express.json({limit: "40mb"}));
 
 function asyncRoute(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -50,10 +96,21 @@ async function authenticate(req, res, next) {
   const header = req.get("authorization") || "";
   if (!header.startsWith("Bearer ")) return res.status(401).json({error: "Firebase authentication is required"});
   try {
-    req.erpUser = await admin.auth().verifyIdToken(header.slice(7), true);
+    const token = header.slice(7).trim();
+    if (!token) return res.status(401).json({error: "Firebase authentication is required", code: "FIREBASE_AUTH_MISSING"});
+    req.erpUser = await admin.auth().verifyIdToken(token, true);
     next();
-  } catch (_) {
-    res.status(401).json({error: "Firebase session is invalid or expired"});
+  } catch (error) {
+    console.error("Firebase token verification failed", {
+      code: error.code || "FIREBASE_AUTH_FAILED",
+      message: error.message,
+      projectId: admin.app().options.projectId || "unknown",
+    });
+    const revoked = error.code === "auth/id-token-revoked";
+    res.status(401).json({
+      error: revoked ? "Firebase session has been revoked. Sign in again." : "Firebase authentication token is invalid or expired",
+      code: revoked ? "FIREBASE_AUTH_REVOKED" : "FIREBASE_AUTH_INVALID",
+    });
   }
 }
 
@@ -110,15 +167,6 @@ app.post("/api/auth/microsoft/disconnect", authenticate, asyncRoute(async (req, 
   await graph.connectionRef(companyId).delete();
   res.json({ok: true});
 }));
-
-function validateMailPayload(body) {
-  const attachments = Array.isArray(body.attachments) ? body.attachments : [];
-  const totalBytes = attachments.reduce((sum, item) => sum + Math.floor(stringValue(item.contentBase64).length * 0.75), 0);
-  if (attachments.length > 10 || totalBytes > 8 * 1024 * 1024) throw Object.assign(new Error("Attachments must be 10 files or less and under 8 MB total"), {status: 400});
-  const mail = {to: stringValue(body.to), cc: stringValue(body.cc), bcc: stringValue(body.bcc), subject: stringValue(body.subject), body: stringValue(body.body), attachments: attachments.map((item) => ({filename: stringValue(item.filename) || "attachment", contentBase64: stringValue(item.contentBase64)}))};
-  if (!mail.to || !mail.subject || !mail.body) throw Object.assign(new Error("Recipient, subject and message are required"), {status: 400});
-  return mail;
-}
 
 async function sendAndLog({companyId, quotationId, uid, mail, kind, internalOnly, trackThread}) {
   const logRef = db.collection("companies").doc(companyId).collection("email_transactions").doc();
@@ -185,6 +233,9 @@ app.use((error, req, res, next) => {
     RECONNECT_REQUIRED: 409,
     EXTERNAL_EMAIL_DISABLED: 403,
     INTERNAL_TEST_REQUIRED: 403,
+    LOCAL_EMAIL_DISABLED: 403,
+    LOCAL_EMAIL_RECIPIENT_NOT_ALLOWED: 403,
+    MAIL_READWRITE_REQUIRED: 409,
   };
   const status = error.status || statusByCode[error.code] || 500;
   res.status(status).json({error: error.message, code: error.code || "REQUEST_FAILED"});

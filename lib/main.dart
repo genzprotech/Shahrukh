@@ -2,6 +2,8 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'package:QUIK/auth/auth_wrapper.dart';
@@ -17,10 +19,15 @@ Future<void> main() async {
     QuikThemeController.instance.initialize(),
   ]);
 
-  if (const bool.fromEnvironment('USE_FIREBASE_EMULATORS')) {
-    FirebaseAuth.instance.useAuthEmulator('127.0.0.1', 9099);
+  final useLocalEmulators =
+      const bool.fromEnvironment('USE_FIREBASE_EMULATORS') ||
+      (kIsWeb &&
+          (Uri.base.host == 'localhost' || Uri.base.host == '127.0.0.1'));
+  if (useLocalEmulators) {
+    await FirebaseAuth.instance.useAuthEmulator('127.0.0.1', 9099);
     FirebaseFirestore.instance.useFirestoreEmulator('127.0.0.1', 8085);
     FirebaseFunctions.instance.useFunctionsEmulator('127.0.0.1', 5001);
+    await FirebaseStorage.instance.useStorageEmulator('127.0.0.1', 9199);
   }
 
   runApp(const QuikApp());

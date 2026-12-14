@@ -3152,6 +3152,21 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
       _showSnack('Save the quotation before sending email.', isError: true);
       return;
     }
+    String connectedMailbox;
+    try {
+      final mailStatus = await MicrosoftEmailApi().status(companyId);
+      if (mailStatus['connected'] != true) {
+        throw StateError(
+          'Microsoft Outlook is not connected. Connect it in Email Configuration first.',
+        );
+      }
+      connectedMailbox = (mailStatus['mailbox'] ?? '').toString().trim();
+      if (connectedMailbox.isEmpty)
+        throw StateError('Connected Microsoft mailbox was not returned.');
+    } catch (error) {
+      _showSnack(error.toString(), isError: true);
+      return;
+    }
     final List<Map<String, dynamic>> attachments;
     try {
       final data = _buildPreviewData();
@@ -3168,6 +3183,7 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
       attachments = [
         {
           'filename': '${data['quoteNumber'] ?? 'quotation'}.pdf',
+          'contentType': 'application/pdf',
           'contentBase64': encodedPdf,
         },
         ...await QuotationMailService.loadCatalogueAttachments(
@@ -3231,6 +3247,13 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
                             icon: const Icon(Icons.close),
                           ),
                         ],
+                      ),
+                      Text(
+                        'From: $connectedMailbox',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.black54,
+                        ),
                       ),
                       const SizedBox(height: 16),
                       TextField(

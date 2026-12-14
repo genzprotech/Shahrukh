@@ -4,12 +4,14 @@ import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 /// Persistence contract shared by the quotation email UI and the backend worker.
 class QuotationMailService {
   static const maxAttachments = 10;
-  static const maxAttachmentBytes = 8 * 1024 * 1024;
+  static const maxSingleAttachmentBytes = 20 * 1024 * 1024;
+  static const maxAttachmentBytes = 25 * 1024 * 1024;
   static const int reminderIntervalDays = 3;
   static const int reminderPeriodDays = 30;
 
@@ -80,7 +82,7 @@ class QuotationMailService {
         final remaining = maxAttachmentBytes - totalBytes;
         if (attachments.length >= maxAttachments - 1 || remaining <= 0) {
           throw StateError(
-            'The quotation and catalogues must fit within 10 files and 8 MB total.',
+            'The quotation and catalogues must fit within 10 files and 25 MB total.',
           );
         }
         final ref = storage.ref(path);
@@ -94,14 +96,18 @@ class QuotationMailService {
         }
         // Match the backend's base64 size estimate, including padding.
         final encoded = encodeAttachment(bytes);
+        if (bytes.length > maxSingleAttachmentBytes) {
+          throw StateError('Each catalogue must be 20 MB or smaller.');
+        }
         totalBytes += encoded.length * 3 ~/ 4;
         if (totalBytes > maxAttachmentBytes) {
           throw StateError(
-            'The quotation and catalogues must fit within 8 MB total.',
+            'The quotation and catalogues must fit within 25 MB total.',
           );
         }
         attachments.add({
           'filename': filename.isEmpty ? ref.name : filename,
+          'contentType': _contentType(filename.isEmpty ? ref.name : filename),
           'contentBase64': encoded,
           'size': bytes.length,
           'isQuotation': false,
@@ -124,6 +130,23 @@ class QuotationMailService {
           ];
   }
 
+  static String _contentType(String filename) {
+    switch (filename.toLowerCase().split('.').last) {
+      case 'pdf':
+        return 'application/pdf';
+      case 'xlsx':
+        return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      case 'xls':
+        return 'application/vnd.ms-excel';
+      case 'docx':
+        return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      case 'doc':
+        return 'application/msword';
+      default:
+        return 'application/octet-stream';
+    }
+  }
+
   static CollectionReference<Map<String, dynamic>> queueRef(
     FirebaseFirestore db,
     String companyId,
@@ -144,17 +167,50 @@ class QuotationMailService {
 class MicrosoftEmailApi {
   MicrosoftEmailApi({http.Client? client}) : _client = client ?? http.Client();
 
-  static const String _baseUrl = String.fromEnvironment(
-    'ERP_API_BASE_URL',
-    defaultValue: 'https://erp.memcoin.com',
-  );
+  static String get _baseUrl {
+    const configured = String.fromEnvironment('ERP_API_BASE_URL');
+    if (configured.trim().isNotEmpty) return configured.trim();
+    if (kIsWeb &&
+        (Uri.base.host == 'localhost' || Uri.base.host == '127.0.0.1')) {
+      return 'http://localhost:5000';
+    }
+    return 'https://erp.memcoin.com';
+  }
 
   final http.Client _client;
+
+  static const maxSingleAttachmentBytes = 20 * 1024 * 1024;
+  static const maxTotalAttachmentBytes = 25 * 1024 * 1024;
+  static const maxAttachments = 10;
+
+  static void validateAttachments(List<Map<String, dynamic>> attachments) {
+    if (attachments.length > maxAttachments) {
+      throw StateError('Attachments must be $maxAttachments files or less.');
+    }
+    var total = 0;
+    for (final item in attachments) {
+      final encoded = (item['contentBase64'] ?? '').toString();
+      final size = item['size'] is int
+          ? item['size'] as int
+          : encoded.isEmpty
+          ? 0
+          : base64Decode(encoded).length;
+      if (size > maxSingleAttachmentBytes) {
+        throw StateError('Each attachment must be 20 MB or smaller.');
+      }
+      total += size;
+    }
+    if (total > maxTotalAttachmentBytes) {
+      throw StateError('Attachments must be 25 MB or less total.');
+    }
+  }
 
   Future<Map<String, String>> _headers() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw StateError('Sign in before using Microsoft email.');
-    final token = await user.getIdToken();
+    // Force Firebase to rotate an expired/revoked ID token before calling the
+    // backend. The backend still verifies the token and workspace membership.
+    final token = await user.getIdToken(true);
     return {
       'Authorization': 'Bearer $token',
       'Content-Type': 'application/json',
@@ -213,6 +269,7 @@ class MicrosoftEmailApi {
     required String body,
     required List<Map<String, dynamic>> attachments,
   }) async {
+    validateAttachments(attachments);
     final response = await _client.post(
       _uri('/api/email/quotation'),
       headers: await _headers(),
