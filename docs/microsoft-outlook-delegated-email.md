@@ -7,7 +7,7 @@ The ERP uses Microsoft OAuth 2.0 Authorization Code Flow with PKCE and delegated
 In app registration `25210be3-7c29-4a84-843d-06453b4949e4`:
 
 1. Under **Authentication**, add a **Web** redirect URI: `https://erp.memcoin.com/api/auth/microsoft/callback`.
-2. Under **API permissions**, keep delegated `User.Read` and delegated `Mail.Send`. `offline_access` is requested during authorization. Remove application-level `Mail.Send` if it was added earlier.
+2. Under **API permissions**, keep delegated `User.Read`, `Mail.Send`, and `Mail.ReadWrite` for the authorized MEMCO workspace's draft/upload-session large-attachment flow. `offline_access` is requested during authorization. Remove application-level `Mail.Send` if it was added earlier. This repository does not change Azure permissions.
 3. Under **Certificates & secrets**, create a client secret. Copy its value directly into DigitalOcean as an encrypted environment variable; never save it in Flutter, Firestore client documents, or Git.
 4. Supported account type must be **Accounts in this organizational directory only**.
 
@@ -44,12 +44,15 @@ Localhost cross-origin requests are accepted only when `APP_ENV=local`. Producti
 
 ## Quotation follow-up reminders
 
-Reminders are disabled by default. Enable them for the designated `MEMCO_COMPANY_ID`
-with `QUOTATION_REMINDERS_ENABLED=true` after adding delegated `Mail.ReadWrite` to
-the Entra registration and reconnecting the MEMCO mailbox. This extra permission
-lets the backend create the initial offer as an Outlook draft, retain its immutable
-message ID, and then send it. Existing offers sent before activation have no
-thread reference and are not enrolled retroactively.
+Reminders are disabled by default. The authorized `MEMCO_COMPANY_ID` requests
+delegated `Mail.ReadWrite` even while reminders are disabled because large
+attachments use Outlook drafts and upload sessions. Reconnect Outlook after
+consent so the encrypted connection contains the required scope. If an existing
+connection lacks it, sending is blocked with a reconnect instruction. When
+reminders are enabled, the same permission also lets the backend create the
+initial offer as an Outlook draft, retain its immutable message ID, and then send
+it. Existing offers sent before activation have no thread reference and are not
+enrolled retroactively.
 
 Set `QUOTATION_HOLIDAYS_FROM` and `QUOTATION_HOLIDAYS_THROUGH` to the inclusive dates
 covered by the verified RBI Mumbai bank-holiday calendar. Set

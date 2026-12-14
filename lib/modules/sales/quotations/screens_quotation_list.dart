@@ -374,6 +374,16 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
     try {
       final companyId = _companyId;
       if (companyId == null) throw StateError('Workspace missing.');
+      final mailStatus = await MicrosoftEmailApi().status(companyId);
+      if (mailStatus['connected'] != true) {
+        throw StateError(
+          'Microsoft Outlook is not connected. Connect it in Email Configuration first.',
+        );
+      }
+      final connectedMailbox = (mailStatus['mailbox'] ?? '').toString().trim();
+      if (connectedMailbox.isEmpty) {
+        throw StateError('Connected Microsoft mailbox was not returned.');
+      }
       final safeData = Map<String, dynamic>.from(data);
       final rawItems = safeData['items'] is List
           ? safeData['items'] as List
@@ -394,6 +404,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
         {
           'filename':
               '${safeData['quoteNumber'] ?? safeData['quotationNumber'] ?? 'quotation'}.pdf',
+          'contentType': 'application/pdf',
           'contentBase64': QuotationMailService.encodeAttachment(pdfBytes),
           'size': pdfBytes.length,
           'isQuotation': true,
@@ -415,7 +426,17 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
         builder: (dialogContext) => StatefulBuilder(
           builder: (context, setDialogState) => AlertDialog(
             backgroundColor: Colors.white,
-            title: const Text('Send Quotation'),
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Send Quotation'),
+                const SizedBox(height: 4),
+                Text(
+                  'From: $connectedMailbox',
+                  style: const TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+              ],
+            ),
             content: SizedBox(
               width: 500,
               child: SingleChildScrollView(
@@ -515,7 +536,8 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                               selected.any(
                                 (file) =>
                                     file.size >
-                                    QuotationMailService.maxSingleAttachmentBytes,
+                                    QuotationMailService
+                                        .maxSingleAttachmentBytes,
                               ) ||
                               attachments.length + selected.length >
                                   QuotationMailService.maxAttachments) {
@@ -523,7 +545,7 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                               ScaffoldMessenger.of(this.context).showSnackBar(
                                 const SnackBar(
                                   content: Text(
-                                    'Use up to 10 attachments and 15 MB total; each file must be smaller than 3 MB.',
+                                    'Use up to 10 attachments and 25 MB total. Each file may be up to 20 MB.',
                                   ),
                                 ),
                               );
@@ -534,6 +556,10 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                               selected.map(
                                 (file) => {
                                   'filename': file.name,
+                                  'contentType':
+                                      QuotationMailService.contentTypeFor(
+                                        file.name,
+                                      ),
                                   'contentBase64':
                                       QuotationMailService.encodeAttachment(
                                         file.bytes!,
@@ -620,6 +646,9 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                                     .map(
                                       (item) => <String, dynamic>{
                                         'filename': item['filename'],
+                                        'contentType':
+                                            item['contentType'] ??
+                                            'application/octet-stream',
                                         'contentBase64': item['contentBase64'],
                                       },
                                     )

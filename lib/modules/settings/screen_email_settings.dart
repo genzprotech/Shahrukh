@@ -8,15 +8,13 @@ import 'package:QUIK/modules/sales/quotations/quotation_mail_service.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 enum _EmailSection { providers, accounts, templates, general }
+
 enum _TestConnectionState { idle, running, success, failure }
 
 class ScreenEmailSettings extends StatefulWidget {
   final String companyId;
 
-  const ScreenEmailSettings({
-    super.key,
-    required this.companyId,
-  });
+  const ScreenEmailSettings({super.key, required this.companyId});
 
   @override
   State<ScreenEmailSettings> createState() => _ScreenEmailSettingsState();
@@ -26,7 +24,10 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
   _EmailSection _activeSection = _EmailSection.providers;
 
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _providersSubscription;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
+  _providersSubscription;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
+  _accountsSubscription;
 
   // Data-Driven Lists
   final List<Map<String, dynamic>> _configuredProviders = [];
@@ -63,6 +64,7 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
   void initState() {
     super.initState();
     _startProviderSubscription();
+    _startAccountSubscription();
     _loadMicrosoftStatus();
   }
 
@@ -74,6 +76,7 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
       _isLoadingProviders = true;
       _hasProviderLoadError = false;
       _startProviderSubscription();
+      _startAccountSubscription();
       _loadMicrosoftStatus();
     }
   }
@@ -82,7 +85,108 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
   void dispose() {
     _providerSubscriptionGeneration++;
     _providersSubscription?.cancel();
+    _accountsSubscription?.cancel();
     super.dispose();
+  }
+
+  CollectionReference<Map<String, dynamic>> get _accountsCollection =>
+      _firestore
+          .collection('companies')
+          .doc(widget.companyId)
+          .collection('communication')
+          .doc('email')
+          .collection('accounts');
+
+  void _startAccountSubscription() {
+    _accountsSubscription?.cancel();
+    if (widget.companyId.trim().isEmpty) return;
+    _accountsSubscription = _accountsCollection.snapshots().listen(
+      (snapshot) {
+        if (!mounted) return;
+        final accounts =
+            snapshot.docs
+                .map(
+                  (document) => <String, dynamic>{
+                    ...document.data(),
+                    'id': document.id,
+                  },
+                )
+                .toList()
+              ..sort(
+                (a, b) => _timestampMilliseconds(
+                  b['createdAt'],
+                ).compareTo(_timestampMilliseconds(a['createdAt'])),
+              );
+        setState(() {
+          _configuredAccounts
+            ..clear()
+            ..addAll(accounts);
+        });
+      },
+      onError: (_) {
+        if (mounted)
+          _showSnackBar('Unable to load email accounts.', Colors.red);
+      },
+    );
+  }
+
+  Future<bool> _saveAccount(Map<String, dynamic> account, {String? id}) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      _showSnackBar('Firebase authentication is required.', Colors.red);
+      return false;
+    }
+    try {
+      final email = account['email']?.toString().trim().toLowerCase();
+      if (email != null && email.isNotEmpty) {
+        final duplicate = await _accountsCollection
+            .where('email', isEqualTo: email)
+            .limit(2)
+            .get();
+        if (duplicate.docs.any((doc) => doc.id != id)) {
+          _showSnackBar(
+            'An email account with this address already exists in this workspace.',
+            Colors.red,
+          );
+          return false;
+        }
+      }
+      final ref = id == null
+          ? _accountsCollection.doc()
+          : _accountsCollection.doc(id);
+      final payload = <String, dynamic>{
+        ...account,
+        'accountId': ref.id,
+        'updatedAt': FieldValue.serverTimestamp(),
+        'updatedBy': user.uid,
+      };
+      if (id == null) {
+        payload['createdAt'] = FieldValue.serverTimestamp();
+        payload['createdBy'] = user.uid;
+      }
+      await ref.set(payload, SetOptions(merge: true));
+      return true;
+    } on FirebaseException catch (error) {
+      _showSnackBar(
+        error.message ?? 'Unable to save email account.',
+        Colors.red,
+      );
+      return false;
+    }
+  }
+
+  Future<void> _deleteAccount(Map<String, dynamic> account) async {
+    final id = account['id']?.toString();
+    if (id == null || id.isEmpty) return;
+    try {
+      await _accountsCollection.doc(id).delete();
+      _showSnackBar('Email Account Deleted', zSuccess);
+    } on FirebaseException catch (error) {
+      _showSnackBar(
+        error.message ?? 'Unable to delete email account.',
+        Colors.red,
+      );
+    }
   }
 
   void _startProviderSubscription() {
@@ -101,7 +205,7 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
     }
 
     _providersSubscription = _providersCollection.snapshots().listen(
-          (snapshot) {
+      (snapshot) {
         if (!mounted || generation != _providerSubscriptionGeneration) {
           return;
         }
@@ -231,9 +335,9 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
   }
 
   Future<bool> _updateProvider(
-      Map<String, dynamic> provider,
-      Map<String, dynamic> providerData,
-      ) async {
+    Map<String, dynamic> provider,
+    Map<String, dynamic> providerData,
+  ) async {
     final providerId = _providerDocumentId(provider);
     if (providerId == null) {
       _showSnackBar('Firestore Error', Colors.red);
@@ -305,36 +409,34 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
                   onPressed: isDeleting
                       ? null
                       : () async {
-                    setDialogState(() => isDeleting = true);
+                          setDialogState(() => isDeleting = true);
 
-                    bool deleted = false;
-                    try {
-                      await _providersCollection.doc(providerId).delete();
-                      deleted = true;
-                    } on FirebaseException {
-                      deleted = false;
-                    } catch (_) {
-                      deleted = false;
-                    }
+                          bool deleted = false;
+                          try {
+                            await _providersCollection.doc(providerId).delete();
+                            deleted = true;
+                          } on FirebaseException {
+                            deleted = false;
+                          } catch (_) {
+                            deleted = false;
+                          }
 
-                    if (!dialogContext.mounted) {
-                      return;
-                    }
+                          if (!dialogContext.mounted) {
+                            return;
+                          }
 
-                    Navigator.pop(dialogContext, deleted);
-                  },
-                  style: FilledButton.styleFrom(
-                    backgroundColor: Colors.red,
-                  ),
+                          Navigator.pop(dialogContext, deleted);
+                        },
+                  style: FilledButton.styleFrom(backgroundColor: Colors.red),
                   child: isDeleting
                       ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
                       : const Text('Delete'),
                 ),
               ],
@@ -362,14 +464,24 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
     }
 
     setState(() => _testingProviderIds.add(providerId));
-    await Future<void>.delayed(const Duration(seconds: 2));
-
-    if (!mounted) {
-      return;
+    try {
+      final vendor = (provider['vendor'] ?? '').toString().toLowerCase();
+      if (vendor.contains('microsoft') ||
+          vendor.contains('outlook') ||
+          vendor.contains('365')) {
+        await _microsoftEmailApi.sendInternalTest(widget.companyId);
+        _showSnackBar('Microsoft 365 test succeeded.', zSuccess);
+      } else {
+        _showSnackBar(
+          'This provider has no backend connectivity test configured.',
+          Colors.red,
+        );
+      }
+    } catch (error) {
+      _showSnackBar(error.toString(), Colors.red);
+    } finally {
+      if (mounted) setState(() => _testingProviderIds.remove(providerId));
     }
-
-    setState(() => _testingProviderIds.remove(providerId));
-    _showSnackBar('Test successful!', zSuccess);
   }
 
   void _showComingSoon(String feature) {
@@ -480,7 +592,9 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
                         item.title,
                         style: TextStyle(
                           color: selected ? zBlue : zText,
-                          fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                          fontWeight: selected
+                              ? FontWeight.w800
+                              : FontWeight.w600,
                           fontSize: 13.5,
                         ),
                       ),
@@ -512,9 +626,7 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
     Widget content;
 
     if (_isLoadingProviders) {
-      content = const Center(
-        child: CircularProgressIndicator(color: zBlue),
-      );
+      content = const Center(child: CircularProgressIndicator(color: zBlue));
     } else if (_hasProviderLoadError) {
       content = Center(
         child: Column(
@@ -524,10 +636,7 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
             const SizedBox(height: 12),
             const Text(
               'Unable to load providers.',
-              style: TextStyle(
-                color: zText,
-                fontWeight: FontWeight.w700,
-              ),
+              style: TextStyle(color: zText, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 12),
             OutlinedButton.icon(
@@ -542,8 +651,10 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
       content = _buildEmptyState(
         icon: Icons.hub_outlined,
         title: 'No Providers Configured',
-        message: 'Create your first provider to allow the ERP to connect with your organization\'s email service.',
-        helpText: 'Providers store connection details like SMTP hosts and credentials.',
+        message:
+            'Create your first provider to allow the ERP to connect with your organization\'s email service.',
+        helpText:
+            'Providers store connection details like SMTP hosts and credentials.',
         buttonText: 'Add Provider',
         onAdd: () => _showProviderDialog(),
       );
@@ -576,7 +687,8 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
               itemBuilder: (context, index) {
                 final provider = _configuredProviders[index];
                 final providerId = _providerDocumentId(provider);
-                final isTesting = providerId != null &&
+                final isTesting =
+                    providerId != null &&
                     _testingProviderIds.contains(providerId);
 
                 return _ProviderEnterpriseCard(
@@ -595,7 +707,8 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
 
     return _SectionPanel(
       title: 'Email Providers',
-      subtitle: 'Configure core backend connections to services like Google Workspace or Microsoft 365.',
+      subtitle:
+          'Configure core backend connections to services like Google Workspace or Microsoft 365.',
       child: content,
     );
   }
@@ -603,21 +716,74 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
   Widget _buildAccountsSection() {
     return _SectionPanel(
       title: 'Email Accounts',
-      subtitle: 'Map specific company email addresses (e.g., sales@) to ERP departments.',
+      subtitle:
+          'Map specific company email addresses (e.g., sales@) to ERP departments.',
       child: _configuredAccounts.isEmpty
           ? _buildEmptyState(
-        icon: Icons.alternate_email_rounded,
-        title: 'No Email Accounts Found',
-        message: 'Create your first business email account and link it to an existing Provider.',
-        helpText: 'Accounts handle sender identities, signatures, and departmental routing.',
-        buttonText: 'Add Account',
-        onAdd: () => showDialog(
-          context: context,
-          barrierDismissible: false,
-          builder: (ctx) => _AddAccountDialog(providers: _configuredProviders),
-        ),
-      )
-          : ListView(children: const []), // Ready for dynamic list builder
+              icon: Icons.alternate_email_rounded,
+              title: 'No Email Accounts Found',
+              message:
+                  'Create your first business email account and link it to an existing Provider.',
+              helpText:
+                  'Accounts handle sender identities, signatures, and departmental routing.',
+              buttonText: 'Add Account',
+              onAdd: () => showDialog(
+                context: context,
+                barrierDismissible: false,
+                builder: (ctx) => _AddAccountDialog(
+                  providers: _configuredProviders,
+                  onSave: (data) => _saveAccount(data),
+                ),
+              ),
+            )
+          : ListView.separated(
+              itemCount: _configuredAccounts.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 12),
+              itemBuilder: (context, index) {
+                final account = _configuredAccounts[index];
+                final active = (account['status'] ?? 'Active') == 'Active';
+                return Card(
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: const BorderSide(color: zBorder),
+                  ),
+                  child: ListTile(
+                    leading: Icon(
+                      Icons.alternate_email,
+                      color: active ? zBlue : zMuted,
+                    ),
+                    title: Text(
+                      account['email']?.toString() ?? '',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    subtitle: Text(
+                      '${account['displayName'] ?? ''} • ${account['purpose'] ?? ''} • ${account['status'] ?? ''}',
+                    ),
+                    trailing: PopupMenuButton<String>(
+                      onSelected: (action) async {
+                        if (action == 'delete') await _deleteAccount(account);
+                        if (action == 'toggle') {
+                          await _saveAccount({
+                            'status': active ? 'Inactive' : 'Active',
+                          }, id: account['id'].toString());
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'toggle',
+                          child: Text(active ? 'Deactivate' : 'Activate'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'delete',
+                          child: Text('Delete'),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
     );
   }
 
@@ -689,44 +855,117 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
               const _FormSectionHeader(title: 'Global Sending Defaults'),
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                decoration: const InputDecoration(labelText: 'Default Sender Address', border: OutlineInputBorder()),
+                decoration: const InputDecoration(
+                  labelText: 'Default Sender Address',
+                  border: OutlineInputBorder(),
+                ),
                 items: hasAccounts
-                    ? _configuredAccounts.map((a) => DropdownMenuItem(value: a['id'].toString(), child: Text(a['email']))).toList()
-                    : const [DropdownMenuItem(value: 'none', child: Text('No Email Accounts Available'))],
+                    ? _configuredAccounts
+                          .map(
+                            (a) => DropdownMenuItem(
+                              value: a['id'].toString(),
+                              child: Text(a['email']),
+                            ),
+                          )
+                          .toList()
+                    : const [
+                        DropdownMenuItem(
+                          value: 'none',
+                          child: Text('No Email Accounts Available'),
+                        ),
+                      ],
                 value: 'none',
-                onChanged: hasAccounts ? (v) => _showComingSoon('Default Sender Update') : null,
+                onChanged: hasAccounts
+                    ? (v) => _showComingSoon('Default Sender Update')
+                    : null,
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                decoration: const InputDecoration(labelText: 'Reply-To Address', border: OutlineInputBorder()),
+                decoration: const InputDecoration(
+                  labelText: 'Reply-To Address',
+                  border: OutlineInputBorder(),
+                ),
                 items: hasAccounts
-                    ? _configuredAccounts.map((a) => DropdownMenuItem(value: a['id'].toString(), child: Text(a['email']))).toList()
-                    : const [DropdownMenuItem(value: 'none', child: Text('No Email Accounts Available'))],
+                    ? _configuredAccounts
+                          .map(
+                            (a) => DropdownMenuItem(
+                              value: a['id'].toString(),
+                              child: Text(a['email']),
+                            ),
+                          )
+                          .toList()
+                    : const [
+                        DropdownMenuItem(
+                          value: 'none',
+                          child: Text('No Email Accounts Available'),
+                        ),
+                      ],
                 value: 'none',
-                onChanged: hasAccounts ? (v) => _showComingSoon('Reply-To Update') : null,
+                onChanged: hasAccounts
+                    ? (v) => _showComingSoon('Reply-To Update')
+                    : null,
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                decoration: const InputDecoration(labelText: 'BCC Archive Address', border: OutlineInputBorder()),
+                decoration: const InputDecoration(
+                  labelText: 'BCC Archive Address',
+                  border: OutlineInputBorder(),
+                ),
                 items: hasAccounts
                     ? [
-                  const DropdownMenuItem(value: 'none', child: Text('None')),
-                  const DropdownMenuItem(value: 'archive', child: Text('Global Archive Mailbox')),
-                  ..._configuredAccounts.map((a) => DropdownMenuItem(value: a['id'].toString(), child: Text(a['email'])))
-                ]
-                    : const [DropdownMenuItem(value: 'none', child: Text('No Email Accounts Available'))],
+                        const DropdownMenuItem(
+                          value: 'none',
+                          child: Text('None'),
+                        ),
+                        const DropdownMenuItem(
+                          value: 'archive',
+                          child: Text('Global Archive Mailbox'),
+                        ),
+                        ..._configuredAccounts.map(
+                          (a) => DropdownMenuItem(
+                            value: a['id'].toString(),
+                            child: Text(a['email']),
+                          ),
+                        ),
+                      ]
+                    : const [
+                        DropdownMenuItem(
+                          value: 'none',
+                          child: Text('No Email Accounts Available'),
+                        ),
+                      ],
                 value: 'none',
-                onChanged: hasAccounts ? (v) => _showComingSoon('BCC Update') : null,
+                onChanged: hasAccounts
+                    ? (v) => _showComingSoon('BCC Update')
+                    : null,
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                decoration: const InputDecoration(labelText: 'Default Fallback Signature', border: OutlineInputBorder()),
+                decoration: const InputDecoration(
+                  labelText: 'Default Fallback Signature',
+                  border: OutlineInputBorder(),
+                ),
                 items: const [
-                  DropdownMenuItem(value: 'company', child: Text('Company Default')),
-                  DropdownMenuItem(value: 'sales', child: Text('Sales Signature')),
-                  DropdownMenuItem(value: 'accounts', child: Text('Accounts Signature')),
-                  DropdownMenuItem(value: 'management', child: Text('Management Signature')),
-                  DropdownMenuItem(value: 'new', child: Text('+ Create New Signature')),
+                  DropdownMenuItem(
+                    value: 'company',
+                    child: Text('Company Default'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'sales',
+                    child: Text('Sales Signature'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'accounts',
+                    child: Text('Accounts Signature'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'management',
+                    child: Text('Management Signature'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'new',
+                    child: Text('+ Create New Signature'),
+                  ),
                 ],
                 value: 'company',
                 onChanged: (v) => _showComingSoon('Signature Update'),
@@ -736,8 +975,14 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
               const SizedBox(height: 12),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Send copy to sender', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                subtitle: const Text('Automatically BCC the employee who triggers the email.', style: TextStyle(fontSize: 12, color: zMuted)),
+                title: const Text(
+                  'Send copy to sender',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                ),
+                subtitle: const Text(
+                  'Automatically BCC the employee who triggers the email.',
+                  style: TextStyle(fontSize: 12, color: zMuted),
+                ),
                 value: _sendCopyToSender,
                 activeColor: zBlue,
                 onChanged: (val) {
@@ -746,8 +991,14 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Attach generated PDF by default', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                subtitle: const Text('Automatically attach the system generated PDF to module emails.', style: TextStyle(fontSize: 12, color: zMuted)),
+                title: const Text(
+                  'Attach generated PDF by default',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                ),
+                subtitle: const Text(
+                  'Automatically attach the system generated PDF to module emails.',
+                  style: TextStyle(fontSize: 12, color: zMuted),
+                ),
                 value: _attachPdfByDefault,
                 activeColor: zBlue,
                 onChanged: (val) {
@@ -773,12 +1024,12 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
     final status = _microsoftStatusLoading
         ? 'Checking connection...'
         : _microsoftConfigurationError != null
-            ? _microsoftConfigurationError!
+        ? _microsoftConfigurationError!
         : _microsoftConnected
-            ? 'Connected as $_microsoftMailbox'
-            : _microsoftRequiresReconnect
-                ? 'Connection expired. Reconnect Outlook.'
-                : 'Outlook is not connected';
+        ? 'Connected as $_microsoftMailbox'
+        : _microsoftRequiresReconnect
+        ? 'Connection expired. Reconnect Outlook.'
+        : 'Outlook is not connected';
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -794,11 +1045,24 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Microsoft Outlook', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+                const Text(
+                  'Microsoft Outlook',
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+                ),
                 const SizedBox(height: 4),
-                Text(status, style: TextStyle(color: statusColor, fontSize: 12, fontWeight: FontWeight.w600)),
+                Text(
+                  status,
+                  style: TextStyle(
+                    color: statusColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
                 const SizedBox(height: 3),
-                const Text('Delegated Mail.Send access is restricted to the MEMCO mailbox.', style: TextStyle(color: zMuted, fontSize: 12)),
+                const Text(
+                  'Delegated Mail.Send access is restricted to the MEMCO mailbox.',
+                  style: TextStyle(color: zMuted, fontSize: 12),
+                ),
               ],
             ),
           ),
@@ -809,13 +1073,23 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
           ),
           const SizedBox(width: 6),
           FilledButton.icon(
-            onPressed: _microsoftConnecting || _microsoftConfigurationError != null
+            onPressed:
+                _microsoftConnecting || _microsoftConfigurationError != null
                 ? null
                 : _connectMicrosoftOutlook,
             icon: _microsoftConnecting
-                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
                 : const Icon(Icons.link_rounded, size: 18),
-            label: Text(_microsoftConnected ? 'Reconnect' : 'Connect Microsoft Outlook'),
+            label: Text(
+              _microsoftConnected ? 'Reconnect' : 'Connect Microsoft Outlook',
+            ),
           ),
         ],
       ),
@@ -833,7 +1107,8 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
         _microsoftRequiresReconnect = status['requiresReconnect'] == true;
         _microsoftMailbox = status['mailbox']?.toString() ?? _microsoftMailbox;
         final issues = status['configurationIssues'];
-        _microsoftConfigurationError = status['configured'] == false && issues is List
+        _microsoftConfigurationError =
+            status['configured'] == false && issues is List
             ? 'Backend configuration missing: ${issues.join(', ')}'
             : null;
       });
@@ -847,14 +1122,19 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
   Future<void> _connectMicrosoftOutlook() async {
     setState(() => _microsoftConnecting = true);
     try {
-      final authorizationUri = await _microsoftEmailApi.beginConnection(widget.companyId);
+      final authorizationUri = await _microsoftEmailApi.beginConnection(
+        widget.companyId,
+      );
       final opened = await launchUrl(
         authorizationUri,
         mode: LaunchMode.platformDefault,
         webOnlyWindowName: 'memcoMicrosoftOutlook',
       );
       if (!opened) throw StateError('Could not open Microsoft sign-in.');
-      _showSnackBar('Complete Microsoft sign-in, then refresh the connection status.', zBlue);
+      _showSnackBar(
+        'Complete Microsoft sign-in, then refresh the connection status.',
+        zBlue,
+      );
     } catch (error) {
       if (mounted) _showSnackBar(error.toString(), Colors.red);
     } finally {
@@ -1001,7 +1281,10 @@ class _ScreenEmailSettingsState extends State<ScreenEmailSettings> {
               label: Text(buttonText),
               style: FilledButton.styleFrom(
                 backgroundColor: zBlue,
-                padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 28,
+                  vertical: 14,
+                ),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(8),
                 ),
@@ -1022,10 +1305,7 @@ class _AddProviderDialog extends StatefulWidget {
   final Map<String, dynamic>? initialProvider;
   final Future<bool> Function(Map<String, dynamic> providerData) onSave;
 
-  const _AddProviderDialog({
-    required this.onSave,
-    this.initialProvider,
-  });
+  const _AddProviderDialog({required this.onSave, this.initialProvider});
 
   @override
   State<_AddProviderDialog> createState() => _AddProviderDialogState();
@@ -1051,23 +1331,93 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
   bool _isSaving = false;
 
   final Map<String, Map<String, String>> _vendorPresets = {
-    'Gmail': {'host': 'smtp.gmail.com', 'port': '587', 'enc': 'STARTTLS', 'auth': 'App Password'},
-    'Google Workspace': {'host': 'smtp-relay.gmail.com', 'port': '587', 'enc': 'STARTTLS', 'auth': 'App Password'},
-    'Microsoft 365': {'host': 'smtp.office365.com', 'port': '587', 'enc': 'STARTTLS', 'auth': 'OAuth 2.0'},
-    'Outlook.com': {'host': 'smtp-mail.outlook.com', 'port': '587', 'enc': 'STARTTLS', 'auth': 'App Password'},
-    'Zoho Mail': {'host': 'smtp.zoho.com', 'port': '465', 'enc': 'SSL', 'auth': 'App Password'},
-    'Hostinger': {'host': 'smtp.hostinger.com', 'port': '465', 'enc': 'SSL', 'auth': 'Username & Password'},
-    'GoDaddy': {'host': 'smtpout.secureserver.net', 'port': '465', 'enc': 'SSL', 'auth': 'Username & Password'},
-    'Namecheap': {'host': 'mail.privateemail.com', 'port': '465', 'enc': 'SSL', 'auth': 'Username & Password'},
-    'Amazon SES': {'host': 'email-smtp.us-east-1.amazonaws.com', 'port': '587', 'enc': 'STARTTLS', 'auth': 'Username & Password'},
-    'SendGrid': {'host': 'smtp.sendgrid.net', 'port': '587', 'enc': 'STARTTLS', 'auth': 'API Key'},
-    'Mailgun': {'host': 'smtp.mailgun.org', 'port': '587', 'enc': 'STARTTLS', 'auth': 'API Key'},
+    'Gmail': {
+      'host': 'smtp.gmail.com',
+      'port': '587',
+      'enc': 'STARTTLS',
+      'auth': 'App Password',
+    },
+    'Google Workspace': {
+      'host': 'smtp-relay.gmail.com',
+      'port': '587',
+      'enc': 'STARTTLS',
+      'auth': 'App Password',
+    },
+    'Microsoft 365': {
+      'host': 'smtp.office365.com',
+      'port': '587',
+      'enc': 'STARTTLS',
+      'auth': 'OAuth 2.0',
+    },
+    'Outlook.com': {
+      'host': 'smtp-mail.outlook.com',
+      'port': '587',
+      'enc': 'STARTTLS',
+      'auth': 'App Password',
+    },
+    'Zoho Mail': {
+      'host': 'smtp.zoho.com',
+      'port': '465',
+      'enc': 'SSL',
+      'auth': 'App Password',
+    },
+    'Hostinger': {
+      'host': 'smtp.hostinger.com',
+      'port': '465',
+      'enc': 'SSL',
+      'auth': 'Username & Password',
+    },
+    'GoDaddy': {
+      'host': 'smtpout.secureserver.net',
+      'port': '465',
+      'enc': 'SSL',
+      'auth': 'Username & Password',
+    },
+    'Namecheap': {
+      'host': 'mail.privateemail.com',
+      'port': '465',
+      'enc': 'SSL',
+      'auth': 'Username & Password',
+    },
+    'Amazon SES': {
+      'host': 'email-smtp.us-east-1.amazonaws.com',
+      'port': '587',
+      'enc': 'STARTTLS',
+      'auth': 'Username & Password',
+    },
+    'SendGrid': {
+      'host': 'smtp.sendgrid.net',
+      'port': '587',
+      'enc': 'STARTTLS',
+      'auth': 'API Key',
+    },
+    'Mailgun': {
+      'host': 'smtp.mailgun.org',
+      'port': '587',
+      'enc': 'STARTTLS',
+      'auth': 'API Key',
+    },
   };
 
   final List<String> _vendors = [
-    'Gmail', 'Google Workspace', 'Microsoft 365', 'Outlook.com', 'Zoho Mail',
-    'Hostinger', 'GoDaddy', 'Namecheap', 'Bluehost', 'Titan Email', 'Rackspace Email',
-    'Amazon SES', 'SendGrid', 'Mailgun', 'SMTP2GO', 'Postmark', 'Custom SMTP', 'Other'
+    'Gmail',
+    'Google Workspace',
+    'Microsoft 365',
+    'Outlook.com',
+    'Zoho Mail',
+    'Hostinger',
+    'GoDaddy',
+    'Namecheap',
+    'Bluehost',
+    'Titan Email',
+    'Rackspace Email',
+    'Amazon SES',
+    'SendGrid',
+    'Mailgun',
+    'SMTP2GO',
+    'Postmark',
+    'Custom SMTP',
+    'Other',
   ];
 
   final List<String> _connectionTypes = [
@@ -1153,10 +1503,10 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
   }
 
   String _supportedValue(
-      dynamic value,
-      List<String> supportedValues,
-      String fallback,
-      ) {
+    dynamic value,
+    List<String> supportedValues,
+    String fallback,
+  ) {
     final text = _stringValue(value);
     if (text != null && supportedValues.contains(text)) {
       return text;
@@ -1183,9 +1533,12 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
   }
 
   void _suggestPort(String encryption) {
-    if (_portCtrl.text.isEmpty || ['25', '465', '587'].contains(_portCtrl.text)) {
+    if (_portCtrl.text.isEmpty ||
+        ['25', '465', '587'].contains(_portCtrl.text)) {
       setState(() {
-        if (encryption == 'TLS' || encryption == 'STARTTLS' || encryption == 'Auto Detect') {
+        if (encryption == 'TLS' ||
+            encryption == 'STARTTLS' ||
+            encryption == 'Auto Detect') {
           _portCtrl.text = '587';
         } else if (encryption == 'SSL') {
           _portCtrl.text = '465';
@@ -1224,8 +1577,12 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
         return TextFormField(
           controller: _passCtrl,
           obscureText: true,
-          decoration: const InputDecoration(labelText: 'API Key *', border: OutlineInputBorder()),
-          validator: (v) => v == null || v.trim().isEmpty ? 'API Key is required' : null,
+          decoration: const InputDecoration(
+            labelText: 'API Key *',
+            border: OutlineInputBorder(),
+          ),
+          validator: (v) =>
+              v == null || v.trim().isEmpty ? 'API Key is required' : null,
         );
       case 'Username & Password':
       case 'App Password':
@@ -1234,15 +1591,23 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
           children: [
             TextFormField(
               controller: _userCtrl,
-              decoration: const InputDecoration(labelText: 'Authentication Username *', border: OutlineInputBorder()),
-              validator: (v) => v == null || v.trim().isEmpty ? 'Username is required' : null,
+              decoration: const InputDecoration(
+                labelText: 'Authentication Username *',
+                border: OutlineInputBorder(),
+              ),
+              validator: (v) =>
+                  v == null || v.trim().isEmpty ? 'Username is required' : null,
             ),
             const SizedBox(height: 16),
             TextFormField(
               controller: _passCtrl,
               obscureText: true,
-              decoration: InputDecoration(labelText: isAppPass ? 'App Password *' : 'Password *', border: const OutlineInputBorder()),
-              validator: (v) => v == null || v.trim().isEmpty ? 'Password is required' : null,
+              decoration: InputDecoration(
+                labelText: isAppPass ? 'App Password *' : 'Password *',
+                border: const OutlineInputBorder(),
+              ),
+              validator: (v) =>
+                  v == null || v.trim().isEmpty ? 'Password is required' : null,
             ),
           ],
         );
@@ -1272,21 +1637,19 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
     );
   }
 
-  Future<void> _runFakeTest() async {
+  Future<void> _runProviderDialogTest() async {
     if (!_formKey.currentState!.validate()) {
       _showDialogSnackBar('Validation Error', Colors.red);
       return;
     }
 
     setState(() => _isTesting = true);
-    await Future<void>.delayed(const Duration(seconds: 2));
-
-    if (!mounted) {
-      return;
-    }
-
+    if (!mounted) return;
     setState(() => _isTesting = false);
-    _showDialogSnackBar('Test successful!', zSuccess);
+    _showDialogSnackBar(
+      'Save the provider first, then use its Test action for a backend connectivity check.',
+      Colors.red,
+    );
   }
 
   Future<void> _saveProvider() async {
@@ -1349,7 +1712,10 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      title: const Text('Configure Provider', style: TextStyle(fontWeight: FontWeight.w900)),
+      title: const Text(
+        'Configure Provider',
+        style: TextStyle(fontWeight: FontWeight.w900),
+      ),
       content: SizedBox(
         width: 550,
         child: Form(
@@ -1369,18 +1735,29 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
                     _selectedVendor = v;
                     if (v != null) _applyPreset(v);
                   },
-                  validator: (v) => v == null || v.isEmpty ? 'Vendor selection is required' : null,
+                  validator: (v) => v == null || v.isEmpty
+                      ? 'Vendor selection is required'
+                      : null,
                 ),
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Provider Name *', hintText: 'e.g. Sales SMTP', border: OutlineInputBorder()),
-                  validator: (v) => v == null || v.trim().isEmpty ? 'Provider Name is required' : null,
+                  decoration: const InputDecoration(
+                    labelText: 'Provider Name *',
+                    hintText: 'e.g. Sales SMTP',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (v) => v == null || v.trim().isEmpty
+                      ? 'Provider Name is required'
+                      : null,
                 ),
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _descCtrl,
-                  decoration: const InputDecoration(labelText: 'Description (Optional)', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Description (Optional)',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
 
                 const SizedBox(height: 24),
@@ -1388,7 +1765,10 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
                   value: _selectedType,
-                  decoration: const InputDecoration(labelText: 'Connection Type *', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Connection Type *',
+                    border: OutlineInputBorder(),
+                  ),
                   items: _connectionTypes
                       .map((e) => DropdownMenuItem(value: e, child: Text(e)))
                       .toList(),
@@ -1402,8 +1782,14 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
                       flex: 2,
                       child: TextFormField(
                         controller: _hostCtrl,
-                        decoration: const InputDecoration(labelText: 'Host *', hintText: 'e.g. smtp.gmail.com', border: OutlineInputBorder()),
-                        validator: (v) => v == null || v.trim().isEmpty ? 'Host is required' : null,
+                        decoration: const InputDecoration(
+                          labelText: 'Host *',
+                          hintText: 'e.g. smtp.gmail.com',
+                          border: OutlineInputBorder(),
+                        ),
+                        validator: (v) => v == null || v.trim().isEmpty
+                            ? 'Host is required'
+                            : null,
                       ),
                     ),
                     const SizedBox(width: 16),
@@ -1411,11 +1797,16 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
                       child: TextFormField(
                         controller: _portCtrl,
                         keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(labelText: 'Port *', hintText: 'e.g. 587', border: OutlineInputBorder()),
+                        decoration: const InputDecoration(
+                          labelText: 'Port *',
+                          hintText: 'e.g. 587',
+                          border: OutlineInputBorder(),
+                        ),
                         validator: (v) {
                           if (v == null || v.trim().isEmpty) return 'Required';
                           final port = int.tryParse(v);
-                          if (port == null || port <= 0 || port > 65535) return 'Invalid';
+                          if (port == null || port <= 0 || port > 65535)
+                            return 'Invalid';
                           return null;
                         },
                       ),
@@ -1428,7 +1819,10 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
                   value: _selectedEncryption,
-                  decoration: const InputDecoration(labelText: 'Encryption', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Encryption',
+                    border: OutlineInputBorder(),
+                  ),
                   items: _encryptionOptions
                       .map((e) => DropdownMenuItem(value: e, child: Text(e)))
                       .toList(),
@@ -1440,7 +1834,10 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
                   value: _selectedAuth,
-                  decoration: const InputDecoration(labelText: 'Authentication Method *', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Authentication Method *',
+                    border: OutlineInputBorder(),
+                  ),
                   items: _authenticationMethods
                       .map((e) => DropdownMenuItem(value: e, child: Text(e)))
                       .toList(),
@@ -1454,7 +1851,10 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
                   value: _selectedStatus,
-                  decoration: const InputDecoration(labelText: 'Status', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Status',
+                    border: OutlineInputBorder(),
+                  ),
                   items: _statusOptions
                       .map((e) => DropdownMenuItem(value: e, child: Text(e)))
                       .toList(),
@@ -1472,9 +1872,13 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
           child: const Text('Cancel'),
         ),
         OutlinedButton.icon(
-          onPressed: _isTesting || _isSaving ? null : _runFakeTest,
+          onPressed: _isTesting || _isSaving ? null : _runProviderDialogTest,
           icon: _isTesting
-              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
               : const Icon(Icons.bolt, size: 16),
           label: Text(_isTesting ? 'Testing...' : 'Test Connection'),
         ),
@@ -1482,13 +1886,13 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
           onPressed: _isSaving ? null : _saveProvider,
           child: _isSaving
               ? const SizedBox(
-            width: 16,
-            height: 16,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: Colors.white,
-            ),
-          )
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
               : const Text('Save Provider'),
         ),
       ],
@@ -1498,8 +1902,9 @@ class _AddProviderDialogState extends State<_AddProviderDialog> {
 
 class _AddAccountDialog extends StatefulWidget {
   final List<Map<String, dynamic>> providers;
+  final Future<bool> Function(Map<String, dynamic>) onSave;
 
-  const _AddAccountDialog({required this.providers});
+  const _AddAccountDialog({required this.providers, required this.onSave});
 
   @override
   State<_AddAccountDialog> createState() => _AddAccountDialogState();
@@ -1516,12 +1921,27 @@ class _AddAccountDialogState extends State<_AddAccountDialog> {
   String? _selectedPurpose;
   String _selectedSignature = 'Company Default';
   String _selectedStatus = 'Active';
+  bool _isSaving = false;
 
   final List<String> _purposes = [
-    'Sales', 'Marketing', 'Customer Support', 'Accounts', 'Finance',
-    'Purchase', 'Procurement', 'HR', 'Administration', 'Management',
-    'Dispatch', 'Stores', 'Production', 'Quality', 'Projects',
-    'Service', 'General', 'Other'
+    'Sales',
+    'Marketing',
+    'Customer Support',
+    'Accounts',
+    'Finance',
+    'Purchase',
+    'Procurement',
+    'HR',
+    'Administration',
+    'Management',
+    'Dispatch',
+    'Stores',
+    'Production',
+    'Quality',
+    'Projects',
+    'Service',
+    'General',
+    'Other',
   ];
 
   @override
@@ -1545,20 +1965,29 @@ class _AddAccountDialogState extends State<_AddAccountDialog> {
     if (widget.providers.isEmpty) {
       return AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Action Required', style: TextStyle(fontWeight: FontWeight.w900)),
+        title: const Text(
+          'Action Required',
+          style: TextStyle(fontWeight: FontWeight.w900),
+        ),
         content: const Text(
           'You must configure an Email Provider before you can create an Email Account.\n\nPlease go back and add a Provider first.',
           style: TextStyle(height: 1.5, color: zText),
         ),
         actions: [
-          FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Got it')),
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Got it'),
+          ),
         ],
       );
     }
 
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      title: const Text('Configure Email Account', style: TextStyle(fontWeight: FontWeight.w900)),
+      title: const Text(
+        'Configure Email Account',
+        style: TextStyle(fontWeight: FontWeight.w900),
+      ),
       content: SizedBox(
         width: 550,
         child: Form(
@@ -1572,16 +2001,30 @@ class _AddAccountDialogState extends State<_AddAccountDialog> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Display Name *', hintText: 'e.g. Sales Department', border: OutlineInputBorder()),
-                  validator: (v) => v == null || v.trim().isEmpty ? 'Display Name is required' : null,
+                  decoration: const InputDecoration(
+                    labelText: 'Display Name *',
+                    hintText: 'e.g. Sales Department',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (v) => v == null || v.trim().isEmpty
+                      ? 'Display Name is required'
+                      : null,
                 ),
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _emailCtrl,
-                  decoration: const InputDecoration(labelText: 'Email Address *', hintText: 'e.g. sales@company.com', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Email Address *',
+                    hintText: 'e.g. sales@company.com',
+                    border: OutlineInputBorder(),
+                  ),
                   validator: (v) {
-                    if (v == null || v.trim().isEmpty) return 'Email is required';
-                    if (!RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(v)) return 'Enter a valid email address';
+                    if (v == null || v.trim().isEmpty)
+                      return 'Email is required';
+                    if (!RegExp(
+                      r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$',
+                    ).hasMatch(v))
+                      return 'Enter a valid email address';
                     return null;
                   },
                 ),
@@ -1604,7 +2047,9 @@ class _AddAccountDialogState extends State<_AddAccountDialog> {
                   }).toList(),
                   value: _selectedProvider,
                   onChanged: (v) => setState(() => _selectedProvider = v),
-                  validator: (v) => v == null || v.isEmpty ? 'Provider mapping is required' : null,
+                  validator: (v) => v == null || v.isEmpty
+                      ? 'Provider mapping is required'
+                      : null,
                 ),
                 const SizedBox(height: 16),
                 _SearchableDropdown(
@@ -1612,14 +2057,20 @@ class _AddAccountDialogState extends State<_AddAccountDialog> {
                   options: _purposes,
                   value: _selectedPurpose,
                   onChanged: (v) => setState(() => _selectedPurpose = v),
-                  validator: (v) => v == null || v.isEmpty ? 'Purpose is required' : null,
+                  validator: (v) =>
+                      v == null || v.isEmpty ? 'Purpose is required' : null,
                 ),
                 if (_selectedPurpose == 'Other') ...[
                   const SizedBox(height: 16),
                   TextFormField(
                     controller: _customPurposeCtrl,
-                    decoration: const InputDecoration(labelText: 'Custom Purpose *', border: OutlineInputBorder()),
-                    validator: (v) => v == null || v.trim().isEmpty ? 'Custom Purpose is required' : null,
+                    decoration: const InputDecoration(
+                      labelText: 'Custom Purpose *',
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (v) => v == null || v.trim().isEmpty
+                        ? 'Custom Purpose is required'
+                        : null,
                   ),
                 ],
 
@@ -1628,16 +2079,31 @@ class _AddAccountDialogState extends State<_AddAccountDialog> {
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
                   value: _selectedSignature,
-                  decoration: const InputDecoration(labelText: 'Default Signature', border: OutlineInputBorder()),
-                  items: ['Company Default', 'Sales', 'Accounts', 'Management', 'Create New']
-                      .map((e) => DropdownMenuItem(value: e, child: Text(e)))
-                      .toList(),
+                  decoration: const InputDecoration(
+                    labelText: 'Default Signature',
+                    border: OutlineInputBorder(),
+                  ),
+                  items:
+                      [
+                            'Company Default',
+                            'Sales',
+                            'Accounts',
+                            'Management',
+                            'Create New',
+                          ]
+                          .map(
+                            (e) => DropdownMenuItem(value: e, child: Text(e)),
+                          )
+                          .toList(),
                   onChanged: (v) => setState(() => _selectedSignature = v!),
                 ),
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
                   value: _selectedStatus,
-                  decoration: const InputDecoration(labelText: 'Status', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Status',
+                    border: OutlineInputBorder(),
+                  ),
                   items: ['Active', 'Inactive', 'Testing', 'Suspended']
                       .map((e) => DropdownMenuItem(value: e, child: Text(e)))
                       .toList(),
@@ -1649,15 +2115,46 @@ class _AddAccountDialogState extends State<_AddAccountDialog> {
         ),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
         FilledButton(
-          onPressed: () {
-            if (_formKey.currentState!.validate()) {
-              Navigator.pop(context);
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Account Saved (UI Only)')));
-            }
-          },
-          child: const Text('Save Account'),
+          onPressed: _isSaving
+              ? null
+              : () async {
+                  if (!_formKey.currentState!.validate()) return;
+                  setState(() => _isSaving = true);
+                  final saved = await widget.onSave({
+                    'displayName': _nameCtrl.text.trim(),
+                    'email': _emailCtrl.text.trim().toLowerCase(),
+                    'providerId': _selectedProvider,
+                    'purpose': _selectedPurpose == 'Other'
+                        ? _customPurposeCtrl.text.trim()
+                        : _selectedPurpose,
+                    'signature': _selectedSignature,
+                    'status': _selectedStatus,
+                  });
+                  if (!mounted) return;
+                  if (saved) {
+                    Navigator.pop(context, true);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Email Account Saved')),
+                    );
+                  } else {
+                    setState(() => _isSaving = false);
+                  }
+                },
+          child: _isSaving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Text('Save Account'),
         ),
       ],
     );
@@ -1694,60 +2191,79 @@ class _SearchableDropdown extends StatelessWidget {
           optionsBuilder: (TextEditingValue textEditingValue) {
             if (textEditingValue.text.isEmpty) return options;
             return options.where((String option) {
-              return option.toLowerCase().contains(textEditingValue.text.toLowerCase());
+              return option.toLowerCase().contains(
+                textEditingValue.text.toLowerCase(),
+              );
             });
           },
           onSelected: (String selection) {
             state.didChange(selection);
             onChanged(selection);
           },
-          fieldViewBuilder: (BuildContext context, TextEditingController textEditingController, FocusNode focusNode, VoidCallback onFieldSubmitted) {
-            if (value != null && textEditingController.text.isEmpty) {
-              textEditingController.text = value!;
-            }
-            return TextField(
-              controller: textEditingController,
-              focusNode: focusNode,
-              decoration: InputDecoration(
-                labelText: label,
-                border: const OutlineInputBorder(),
-                errorText: state.errorText,
-                suffixIcon: const Icon(Icons.arrow_drop_down),
-              ),
-              onChanged: (val) {
-                state.didChange(val.isEmpty ? null : val);
-                onChanged(val.isEmpty ? null : val);
-              },
-            );
-          },
-          optionsViewBuilder: (BuildContext context, AutocompleteOnSelected<String> onSelected, Iterable<String> options) {
-            return Align(
-              alignment: Alignment.topLeft,
-              child: Material(
-                elevation: 4.0,
-                borderRadius: BorderRadius.circular(8),
-                clipBehavior: Clip.antiAlias,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 250, maxWidth: 500),
-                  child: ListView.builder(
-                    padding: EdgeInsets.zero,
-                    shrinkWrap: true,
-                    itemCount: options.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      final String option = options.elementAt(index);
-                      return InkWell(
-                        onTap: () => onSelected(option),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-                          child: Text(option),
-                        ),
-                      );
-                    },
+          fieldViewBuilder:
+              (
+                BuildContext context,
+                TextEditingController textEditingController,
+                FocusNode focusNode,
+                VoidCallback onFieldSubmitted,
+              ) {
+                if (value != null && textEditingController.text.isEmpty) {
+                  textEditingController.text = value!;
+                }
+                return TextField(
+                  controller: textEditingController,
+                  focusNode: focusNode,
+                  decoration: InputDecoration(
+                    labelText: label,
+                    border: const OutlineInputBorder(),
+                    errorText: state.errorText,
+                    suffixIcon: const Icon(Icons.arrow_drop_down),
                   ),
-                ),
-              ),
-            );
-          },
+                  onChanged: (val) {
+                    state.didChange(val.isEmpty ? null : val);
+                    onChanged(val.isEmpty ? null : val);
+                  },
+                );
+              },
+          optionsViewBuilder:
+              (
+                BuildContext context,
+                AutocompleteOnSelected<String> onSelected,
+                Iterable<String> options,
+              ) {
+                return Align(
+                  alignment: Alignment.topLeft,
+                  child: Material(
+                    elevation: 4.0,
+                    borderRadius: BorderRadius.circular(8),
+                    clipBehavior: Clip.antiAlias,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxHeight: 250,
+                        maxWidth: 500,
+                      ),
+                      child: ListView.builder(
+                        padding: EdgeInsets.zero,
+                        shrinkWrap: true,
+                        itemCount: options.length,
+                        itemBuilder: (BuildContext context, int index) {
+                          final String option = options.elementAt(index);
+                          return InkWell(
+                            onTap: () => onSelected(option),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 12,
+                                horizontal: 16,
+                              ),
+                              child: Text(option),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                );
+              },
         );
       },
     );
@@ -1889,10 +2405,7 @@ class _ProviderEnterpriseCard extends StatelessWidget {
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 4,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
                   color: isActive
                       ? const Color(0xFFDCFCE7)
@@ -1931,10 +2444,7 @@ class _ProviderEnterpriseCard extends StatelessWidget {
                 label: 'Authentication',
                 value: _displayValue(provider['authenticationMethod']),
               ),
-              _ProviderDetail(
-                label: 'Status',
-                value: status,
-              ),
+              _ProviderDetail(label: 'Status', value: status),
               _ProviderDetail(
                 label: 'Created Date',
                 value: _formatDate(provider['createdAt']),
@@ -1966,18 +2476,16 @@ class _ProviderEnterpriseCard extends StatelessWidget {
                   onPressed: onDelete,
                   icon: const Icon(Icons.delete_outline, size: 16),
                   label: const Text('Delete'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: Colors.red,
-                  ),
+                  style: TextButton.styleFrom(foregroundColor: Colors.red),
                 ),
                 OutlinedButton.icon(
                   onPressed: isTesting ? null : onTest,
                   icon: isTesting
                       ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
                       : const Icon(Icons.bolt, size: 16),
                   label: Text(isTesting ? 'Testing...' : 'Test'),
                 ),
@@ -2023,10 +2531,7 @@ class _ProviderDetail extends StatelessWidget {
   final String label;
   final String value;
 
-  const _ProviderDetail({
-    required this.label,
-    required this.value,
-  });
+  const _ProviderDetail({required this.label, required this.value});
 
   @override
   Widget build(BuildContext context) {
@@ -2103,14 +2608,20 @@ class _TemplateEnterpriseCard extends StatelessWidget {
                 ),
                 child: Text(
                   module,
-                  style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: zMuted),
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: zMuted,
+                  ),
                 ),
               ),
               const Spacer(),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: isActive ? const Color(0xFFDCFCE7) : const Color(0xFFFFEDD5),
+                  color: isActive
+                      ? const Color(0xFFDCFCE7)
+                      : const Color(0xFFFFEDD5),
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
@@ -2127,16 +2638,31 @@ class _TemplateEnterpriseCard extends StatelessWidget {
           const SizedBox(height: 12),
           Text(
             documentName,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: zText),
+            style: const TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w900,
+              color: zText,
+            ),
           ),
           const SizedBox(height: 4),
           Row(
             children: [
-              const Text('Subject: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: zMuted)),
+              const Text(
+                'Subject: ',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: zMuted,
+                ),
+              ),
               Expanded(
                 child: Text(
                   emailSubject,
-                  style: const TextStyle(fontSize: 12, fontStyle: FontStyle.italic, color: zText),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontStyle: FontStyle.italic,
+                    color: zText,
+                  ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -2151,7 +2677,11 @@ class _TemplateEnterpriseCard extends StatelessWidget {
             children: [
               TextButton.icon(
                 onPressed: onPreview,
-                icon: const Icon(Icons.remove_red_eye_outlined, size: 16, color: zMuted),
+                icon: const Icon(
+                  Icons.remove_red_eye_outlined,
+                  size: 16,
+                  color: zMuted,
+                ),
                 label: const Text('Preview', style: TextStyle(color: zMuted)),
               ),
               const SizedBox(width: 8),

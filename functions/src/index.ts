@@ -6,8 +6,21 @@ import {onSchedule} from "firebase-functions/v2/scheduler";
 import {defineSecret} from "firebase-functions/params";
 import {createHash, randomBytes, timingSafeEqual} from "crypto";
 
-admin.initializeApp();
+const LOCAL_PROJECT_ID = "memco-erp-local";
+const functionsEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+if (functionsEmulator && process.env.GCLOUD_PROJECT !== LOCAL_PROJECT_ID) {
+  throw new Error(`Functions emulator must use ${LOCAL_PROJECT_ID}; refusing to initialize ${process.env.GCLOUD_PROJECT || "an unknown project"}`);
+}
+// Only pin the project ID in the emulator; deployed functions use the runtime project.
+if (functionsEmulator) admin.initializeApp({projectId: LOCAL_PROJECT_ID});
+else admin.initializeApp();
 const db = admin.firestore();
+
+function assertLocalEmailDisabled(): void {
+  if (functionsEmulator) {
+    throw new HttpsError("failed-precondition", "Local Functions emulator has email delivery disabled.");
+  }
+}
 
 /* eslint-disable max-len, require-jsdoc, brace-style, block-spacing */
 
@@ -81,6 +94,7 @@ function normalizeQuotationAttachments(value: unknown): Array<{filename: string;
 
 /** Sends a quotation immediately and records history only after SMTP accepts it. */
 export const sendQuotationEmail = onCall({secrets: [gmailUser, gmailPass]}, async (request) => {
+  assertLocalEmailDisabled();
   if (!request.auth?.uid) throw new HttpsError("unauthenticated", "Sign in before sending email.");
   const companyId = callableString(request.data?.companyId);
   const quotationId = callableString(request.data?.quotationId);
@@ -191,6 +205,7 @@ async function sendQuotationQueueItem(ref: FirebaseFirestore.DocumentReference,
 
 /** Sends queued quotation emails and creates the next reminder outside the ERP process. */
 export const processQuotationEmails = onSchedule({schedule: "every 15 minutes", timeZone: "Asia/Kolkata", secrets: [gmailUser, gmailPass]}, async () => {
+  if (functionsEmulator) return;
   const companies = await db.collection("companies").get();
   for (const company of companies.docs) {
     const queue = company.ref.collection("email_queue");

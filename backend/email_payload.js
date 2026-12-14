@@ -1,5 +1,8 @@
-const MAX_SINGLE_ATTACHMENT_BYTES = 3 * 1024 * 1024 - 1;
-const MAX_TOTAL_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+// Attachments above 3 MB are sent through Microsoft Graph upload sessions
+// (see backend/microsoft_graph.js), so the per-file limit can exceed Graph's
+// 4 MB request size.
+const MAX_SINGLE_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const MAX_ATTACHMENTS = 10;
 
 function stringValue(value) {
@@ -12,10 +15,18 @@ function badRequest(message) {
 
 function base64ByteLength(value) {
   if (!value) return 0;
-  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+  // Keep this check linear: a grouped/backtracking pattern overflows the stack on
+  // multi-megabyte attachments.
+  if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) {
     throw badRequest("Attachment data must be valid Base64");
   }
   return Buffer.from(value, "base64").length;
+}
+
+function contentTypeFor(item) {
+  const explicit = stringValue(item.contentType);
+  if (explicit) return explicit;
+  return String(item.filename || "").toLowerCase().endsWith(".pdf") ? "application/pdf" : "application/octet-stream";
 }
 
 function validateMailPayload(body) {
@@ -31,6 +42,7 @@ function validateMailPayload(body) {
     }
     return {
       filename: stringValue(item.filename) || "attachment",
+      contentType: contentTypeFor(item),
       contentBase64: stringValue(item.contentBase64),
     };
   });
@@ -42,12 +54,12 @@ function validateMailPayload(body) {
       throw badRequest(`Attachment ${item.filename} is empty`);
     }
     if (itemBytes > MAX_SINGLE_ATTACHMENT_BYTES) {
-      throw badRequest("Each attachment must be smaller than 3 MB");
+      throw badRequest("Each attachment must be 20 MB or smaller");
     }
     totalBytes += itemBytes;
   }
   if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
-    throw badRequest("Attachments must be 15 MB or less total");
+    throw badRequest("Attachments must be 25 MB or less total");
   }
 
   const mail = {

@@ -87,9 +87,6 @@ class _LoginScreenState extends State<LoginScreen> {
     final email = _email.text.trim().toLowerCase();
     final pass = _pass.text;
 
-    debugPrint('Login attempt email: $email');
-    debugPrint('Login attempt password length: ${pass.length}');
-
     setState(() => _loading = true);
 
     try {
@@ -107,9 +104,6 @@ class _LoginScreenState extends State<LoginScreen> {
       // 3) Firestore security rules
       // 4) all company-scoped queries
     } on FirebaseAuthException catch (e) {
-      debugPrint('Firebase login error code: ${e.code}');
-      debugPrint('Firebase login error message: ${e.message}');
-
       final msg = switch (e.code) {
         'invalid-email' => 'Wrong email address.',
         'too-many-requests' =>
@@ -120,7 +114,6 @@ class _LoginScreenState extends State<LoginScreen> {
 
       _toast(msg, err: true);
     } catch (e) {
-      debugPrint('Login non-Firebase error: $e');
       _toast('Wrong email address or password.', err: true);
     } finally {
       if (mounted) {

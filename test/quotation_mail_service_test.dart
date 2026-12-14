@@ -55,8 +55,8 @@ void main() {
 
       expect(
         () => MicrosoftEmailApi.validateAttachments([
-          {'filename': 'a.pdf', 'size': 8 * 1024 * 1024},
-          {'filename': 'b.pdf', 'size': 8 * 1024 * 1024},
+          {'filename': 'a.pdf', 'size': 13 * 1024 * 1024},
+          {'filename': 'b.pdf', 'size': 13 * 1024 * 1024},
         ]),
         throwsStateError,
       );

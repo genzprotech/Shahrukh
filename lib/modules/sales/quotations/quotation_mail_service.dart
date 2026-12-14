@@ -1,16 +1,16 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 /// Persistence contract shared by the quotation email UI and the backend worker.
 class QuotationMailService {
   static const maxAttachments = 10;
-  static const maxSingleAttachmentBytes = 3 * 1024 * 1024 - 1;
-  static const maxAttachmentBytes = 15 * 1024 * 1024;
+  static const maxSingleAttachmentBytes = 20 * 1024 * 1024;
+  static const maxAttachmentBytes = 25 * 1024 * 1024;
   static const int reminderIntervalDays = 3;
   static const int reminderPeriodDays = 30;
 
@@ -81,7 +81,7 @@ class QuotationMailService {
         final remaining = maxAttachmentBytes - totalBytes;
         if (attachments.length >= maxAttachments - 1 || remaining <= 0) {
           throw StateError(
-            'The quotation and catalogues must fit within 10 files and 15 MB total.',
+            'The quotation and catalogues must fit within 10 files and 25 MB total.',
           );
         }
         final ref = storage.ref(path);
@@ -93,20 +93,20 @@ class QuotationMailService {
             'Catalogue ${filename.isEmpty ? ref.name : filename} could not be read.',
           );
         }
-        final decodedBytes = bytes.length;
-        if (decodedBytes > maxSingleAttachmentBytes) {
-          throw StateError(
-            'Catalogue ${filename.isEmpty ? ref.name : filename} must be smaller than 3 MB.',
-          );
+        final name = filename.isEmpty ? ref.name : filename;
+        if (bytes.length > maxSingleAttachmentBytes) {
+          throw StateError('Catalogue $name must be 20 MB or smaller.');
         }
-        totalBytes += decodedBytes;
+        // The backend validates decoded bytes, so count the raw file size.
+        totalBytes += bytes.length;
         if (totalBytes > maxAttachmentBytes) {
           throw StateError(
-            'The quotation and catalogues must fit within 15 MB total.',
+            'The quotation and catalogues must fit within 25 MB total.',
           );
         }
         attachments.add({
-          'filename': filename.isEmpty ? ref.name : filename,
+          'filename': name,
+          'contentType': contentTypeFor(name),
           'contentBase64': encodeAttachment(bytes),
           'size': bytes.length,
           'isQuotation': false,
@@ -129,6 +129,23 @@ class QuotationMailService {
           ];
   }
 
+  static String contentTypeFor(String filename) {
+    switch (filename.toLowerCase().split('.').last) {
+      case 'pdf':
+        return 'application/pdf';
+      case 'xlsx':
+        return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      case 'xls':
+        return 'application/vnd.ms-excel';
+      case 'docx':
+        return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      case 'doc':
+        return 'application/msword';
+      default:
+        return 'application/octet-stream';
+    }
+  }
+
   static CollectionReference<Map<String, dynamic>> queueRef(
     FirebaseFirestore db,
     String companyId,
@@ -149,17 +166,24 @@ class QuotationMailService {
 class MicrosoftEmailApi {
   MicrosoftEmailApi({http.Client? client}) : _client = client ?? http.Client();
 
-  static const String _baseUrl = String.fromEnvironment(
-    'ERP_API_BASE_URL',
-    defaultValue: 'https://erp.memcoin.com',
-  );
+  static String get _baseUrl {
+    const configured = String.fromEnvironment('ERP_API_BASE_URL');
+    if (configured.trim().isNotEmpty) return configured.trim();
+    if (kIsWeb &&
+        (Uri.base.host == 'localhost' || Uri.base.host == '127.0.0.1')) {
+      return 'http://localhost:5000';
+    }
+    return 'https://erp.memcoin.com';
+  }
 
   final http.Client _client;
 
   Future<Map<String, String>> _headers() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw StateError('Sign in before using Microsoft email.');
-    final token = await user.getIdToken();
+    // Force Firebase to rotate an expired/revoked ID token before calling the
+    // backend. The backend still verifies the token and workspace membership.
+    final token = await user.getIdToken(true);
     return {
       'Authorization': 'Bearer $token',
       'Content-Type': 'application/json',
@@ -184,7 +208,7 @@ class MicrosoftEmailApi {
       } on FormatException {
         if (response.statusCode == 413) {
           throw StateError(
-            'Attachment payload is too large (HTTP 413). Keep each file smaller than 3 MB and total attachments at 15 MB or less.',
+            'Attachment payload is too large (HTTP 413). Keep each file at 20 MB or less and total attachments at 25 MB or less.',
           );
         }
         throw StateError(
@@ -195,7 +219,7 @@ class MicrosoftEmailApi {
     if (response.statusCode == 413) {
       throw StateError(
         (data['error'] ??
-                'Attachment payload is too large (HTTP 413). Keep each file smaller than 3 MB and total attachments at 15 MB or less.')
+                'Attachment payload is too large (HTTP 413). Keep each file at 20 MB or less and total attachments at 25 MB or less.')
             .toString(),
       );
     }
@@ -223,12 +247,12 @@ class MicrosoftEmailApi {
           : base64Decode(encoded).length;
       if (itemBytes > QuotationMailService.maxSingleAttachmentBytes) {
         final name = (item['filename'] ?? 'Attachment').toString();
-        throw StateError('$name must be smaller than 3 MB.');
+        throw StateError('$name must be 20 MB or smaller.');
       }
       totalBytes += itemBytes;
     }
     if (totalBytes > QuotationMailService.maxAttachmentBytes) {
-      throw StateError('Total attachments must be 15 MB or less.');
+      throw StateError('Total attachments must be 25 MB or less.');
     }
   }
 
