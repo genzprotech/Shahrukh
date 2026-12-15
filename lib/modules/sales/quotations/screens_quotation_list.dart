@@ -384,6 +384,10 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
       if (connectedMailbox.isEmpty) {
         throw StateError('Connected Microsoft mailbox was not returned.');
       }
+      final reminderStatus = await MicrosoftEmailApi().reminderStatus(
+        companyId: companyId,
+        quotationId: quotationId,
+      );
       final safeData = Map<String, dynamic>.from(data);
       final rawItems = safeData['items'] is List
           ? safeData['items'] as List
@@ -433,6 +437,10 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
                 const SizedBox(height: 4),
                 Text(
                   'From: $connectedMailbox',
+                  style: const TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+                Text(
+                  _reminderStatusText(reminderStatus),
                   style: const TextStyle(fontSize: 12, color: Colors.black54),
                 ),
               ],
@@ -716,6 +724,16 @@ class _ScreensQuotationListState extends State<ScreensQuotationList> {
       subjectController.dispose();
       bodyController.dispose();
     }
+  }
+
+  String _reminderStatusText(Map<String, dynamic> status) {
+    final state = (status['status'] ?? 'not_scheduled').toString();
+    final next = (status['nextAt'] ?? '').toString();
+    final last = (status['lastSentAt'] ?? '').toString();
+    if (state == 'pending' && next.isNotEmpty)
+      return 'Follow-ups: scheduled • Next: $next';
+    if (last.isNotEmpty) return 'Follow-ups: $state • Last sent: $last';
+    return 'Follow-ups: $state';
   }
 
   Future<void> _openQuotationPreview(Map<String, dynamic> data) async {

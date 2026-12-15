@@ -3153,6 +3153,7 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
       return;
     }
     String connectedMailbox;
+    Map<String, dynamic> reminderStatus = const {};
     try {
       final mailStatus = await MicrosoftEmailApi().status(companyId);
       if (mailStatus['connected'] != true) {
@@ -3164,6 +3165,10 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
       if (connectedMailbox.isEmpty) {
         throw StateError('Connected Microsoft mailbox was not returned.');
       }
+      reminderStatus = await MicrosoftEmailApi().reminderStatus(
+        companyId: companyId,
+        quotationId: quotationId,
+      );
     } catch (error) {
       _showSnack(error.toString(), isError: true);
       return;
@@ -3251,6 +3256,13 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
                       ),
                       Text(
                         'From: $connectedMailbox',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.black54,
+                        ),
+                      ),
+                      Text(
+                        _reminderStatusText(reminderStatus),
                         style: const TextStyle(
                           fontSize: 12,
                           color: Colors.black54,
@@ -3406,6 +3418,16 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
       'stoppedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
     _showSnack('Automatic quotation reminders stopped.');
+  }
+
+  String _reminderStatusText(Map<String, dynamic> status) {
+    final state = (status['status'] ?? 'not_scheduled').toString();
+    final next = (status['nextAt'] ?? '').toString();
+    final last = (status['lastSentAt'] ?? '').toString();
+    if (state == 'pending' && next.isNotEmpty)
+      return 'Follow-ups: scheduled • Next: $next';
+    if (last.isNotEmpty) return 'Follow-ups: $state • Last sent: $last';
+    return 'Follow-ups: $state';
   }
 
   void _showSnack(String message, {bool isInfo = false, bool isError = false}) {

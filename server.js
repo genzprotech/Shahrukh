@@ -5,7 +5,7 @@ const path = require("path");
 const admin = require("firebase-admin");
 const {validateMailPayload} = require("./backend/email_payload");
 const {MicrosoftGraphService} = require("./backend/microsoft_graph");
-const {QuotationReminders, holidayCalendar, cutoffFor, nextSlot} = require("./backend/quotation_reminders");
+const {QuotationReminders, cutoffFor} = require("./backend/quotation_reminders");
 
 function initializeFirebase() {
   if (admin.apps.length) return admin.app();
@@ -64,7 +64,7 @@ const graph = new MicrosoftGraphService({db});
 function createReminderWorker() {
   if (process.env.QUOTATION_REMINDERS_ENABLED !== "true") return null;
   if (!graph.reminderCompanyId) throw new Error("Set MEMCO_COMPANY_ID before enabling quotation reminders.");
-  return new QuotationReminders({db, graph, companyId: graph.reminderCompanyId, calendar: holidayCalendar(process.env)});
+  return new QuotationReminders({db, graph, companyId: graph.reminderCompanyId, memcoSchedule: true});
 }
 const reminders = createReminderWorker();
 const app = express();
@@ -168,12 +168,21 @@ app.post("/api/auth/microsoft/disconnect", authenticate, asyncRoute(async (req, 
   res.json({ok: true});
 }));
 
+app.get("/api/email/quotation/reminder-status", authenticate, asyncRoute(async (req, res) => {
+  const companyId = stringValue(req.query.companyId);
+  const quotationId = stringValue(req.query.quotationId);
+  await assertMemcoAccess(req.erpUser.uid, companyId);
+  if (!quotationId) throw Object.assign(new Error("Quotation is required"), {status: 400});
+  if (!reminders) return res.json({status: "disabled", nextAt: null, lastSentAt: null});
+  res.json(await reminders.status(companyId, quotationId));
+}));
+
 async function sendAndLog({companyId, quotationId, uid, mail, kind, internalOnly, trackThread}) {
   const logRef = db.collection("companies").doc(companyId).collection("email_transactions").doc();
   await logRef.set({kind, quotationId: quotationId || null, sender: graph.sender, recipient: mail.to, cc: mail.cc, bcc: mail.bcc, subject: mail.subject, attachmentNames: mail.attachments.map((item) => item.filename), status: "sending", requestedBy: uid, attemptedAt: admin.firestore.FieldValue.serverTimestamp()});
   try {
     const messageId = await graph.sendMail(companyId, mail, {internalOnly, trackThread});
-    await logRef.set({status: "sent", sentAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
+    await logRef.set({status: "sent", messageId: messageId || null, sentAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
     return {transactionId: logRef.id, messageId};
   } catch (error) {
     await logRef.set({status: "failed", errorCode: error.code || "SEND_FAILED", error: error.message, failedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
@@ -201,7 +210,7 @@ app.post("/api/email/quotation", authenticate, asyncRoute(async (req, res) => {
   const reminderWorker = reminders?.companyId === companyId ? reminders : null;
   const sentAt = Date.now();
   if (reminderWorker) {
-    nextSlot({sentAt, cutoff: cutoffFor(quotation.data(), sentAt), calendar: reminderWorker.calendar});
+    reminderWorker.slotFor({sentAt, cutoff: cutoffFor(quotation.data(), sentAt)});
   }
   const {transactionId, messageId} = await sendAndLog({
     companyId, quotationId, uid: req.erpUser.uid, mail, kind: "quotation", trackThread: Boolean(reminderWorker),
@@ -211,7 +220,7 @@ app.post("/api/email/quotation", authenticate, asyncRoute(async (req, res) => {
   try {
     await quotation.ref.update({emailStatus: "delivered", emailedAt: new Date(sentAt)});
     if (reminderWorker && messageId) {
-      remindersScheduled = await reminderWorker.schedule({quotation, messageId, to: mail.to, sentAt});
+      remindersScheduled = await reminderWorker.schedule({quotation, messageId, to: mail.to, cc: mail.cc, sentAt});
     }
   } catch (error) {
     console.error("Quotation email accepted but follow-up setup failed", {transactionId, code: error.code || "follow_up_setup_failed"});

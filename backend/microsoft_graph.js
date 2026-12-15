@@ -358,8 +358,8 @@ class MicrosoftGraphService {
     }
   }
 
-  async replyToOffer(companyId, messageId, to, comment, beforeSend) {
-    await this.assertSendAllowed(companyId, {to});
+  async replyToOffer(companyId, messageId, to, cc, comment, beforeSend) {
+    await this.assertSendAllowed(companyId, {to, cc});
     const accessToken = await this.getAccessToken(companyId);
     const stopReason = await beforeSend();
     if (stopReason) return {stopReason};
@@ -368,7 +368,7 @@ class MicrosoftGraphService {
       headers: {Prefer: 'IdType="ImmutableId"'},
       body: JSON.stringify({comment, message: {
         toRecipients: this.recipients(to),
-        ccRecipients: [],
+        ccRecipients: this.recipients(cc),
         bccRecipients: [],
       }}),
     });

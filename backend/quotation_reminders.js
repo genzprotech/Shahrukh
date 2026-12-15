@@ -3,13 +3,16 @@ const {createHash} = require("node:crypto");
 const DAY = 86400000;
 const INDIA_OFFSET = 330 * 60000;
 const CADENCE = [3, 7, 14, 28];
+const MEMCO_CADENCE = [3, 6, 9, 12, 15, 18, 21, 24, 27, 30];
 const STOP_STATUSES = new Set(["accepted", "rejected", "declined", "cancelled", "converted", "revised", "expired", "ordered"]);
-const TEXT = [
-  "I’m following up to confirm you received our quotation. Please let us know if you have any questions about the specifications.",
-  "Do you have an expected review date? We’re happy to clarify any technical or commercial details.",
-  "Would a revised offer, demonstration, or delivery information help with your review?",
-  "This is our final scheduled follow-up. If the requirement is still open, please reply and we’ll be happy to help.",
-];
+function followUpBody(quote) {
+  const quotationNumber = String(quote.quoteNumber || quote.quotationNumber || quote.number || "").trim() || "your quotation";
+  const rawDate = millis(quote.quoteDate);
+  const quotationDate = Number.isFinite(rawDate)
+    ? new Intl.DateTimeFormat("en-IN", {day: "2-digit", month: "2-digit", year: "numeric", timeZone: "Asia/Kolkata"}).format(new Date(rawDate))
+    : "the quotation date";
+  return `Dear Sir/Madam,\n\nThis is a gentle follow-up regarding our quotation ${quotationNumber} dated ${quotationDate}.\n\nWe would appreciate an update on the status of our offer. Please let us know if you require any further technical or commercial clarification.\n\nWe look forward to your response.\n\nThanks & Regards,\nMEMCO Sales Team`;
+}
 
 const dayKey = (time) => new Date(time + INDIA_OFFSET).toISOString().slice(0, 10);
 const millis = (value) => {
@@ -67,9 +70,26 @@ function nextSlot({sentAt, cutoff, fromIndex = 0, now = sentAt, calendar}) {
   return null;
 }
 
+function nextMemcoSlot({sentAt, cutoff, fromIndex = 0, now = sentAt}) {
+  if (cutoff < now) return null;
+  for (let index = fromIndex; index < MEMCO_CADENCE.length; index++) {
+    const targetDay = dayKey(sentAt + MEMCO_CADENCE[index] * DAY);
+    // 10:30 IST = 05:00 UTC. Only Sunday is shifted; Saturdays and holidays are eligible.
+    let due = Date.parse(targetDay + "T05:00:00Z");
+    const date = new Date(due + INDIA_OFFSET);
+    if (date.getUTCDay() === 0) due += DAY;
+    if (due <= cutoff && dayKey(due) >= dayKey(now)) return {index, due};
+  }
+  return null;
+}
+
 function quoteStopReason(quote) {
   if (!quote) return "quotation_missing";
-  if (quote.remindersStopped === true) return quote.reminderStopReason || "manual";
+  if (quote.remindersStopped === true) {
+    // Legacy Firebase MEMCO sends marked reminders stopped to suppress SMTP.
+    // A fresh Outlook send may create the new job; explicit and terminal stops remain blocking.
+    if (quote.reminderStopReason !== "memco_workspace") return quote.reminderStopReason || "manual";
+  }
   if (quote.convertedToSalesOrder === true || quote.convertedToSalesOrderId) return "sales_order_recorded";
   if (quote.isLatest === false) return "revised";
   const status = String(quote.status || "").trim().toLowerCase();
@@ -90,27 +110,32 @@ async function stopReason(company, quotationId) {
 }
 
 class QuotationReminders {
-  constructor({db, graph, calendar, companyId, now = Date.now}) {
-    Object.assign(this, {db, graph, calendar, companyId, now});
+  constructor({db, graph, calendar, companyId, now = Date.now, memcoSchedule = false}) {
+    Object.assign(this, {db, graph, calendar, companyId, now, memcoSchedule});
     this.jobs = db.collection("server_secrets").doc("quotation_reminders").collection("jobs");
   }
 
-  async schedule({quotation, messageId, to, sentAt}) {
+  slotFor(options) {
+    return this.memcoSchedule ? nextMemcoSlot(options) : nextSlot({...options, calendar: this.calendar});
+  }
+
+  async schedule({quotation, messageId, to, cc = "", sentAt}) {
     const quote = quotation.data();
     const cutoff = cutoffFor(quote, sentAt);
-    const slot = nextSlot({sentAt, cutoff, calendar: this.calendar});
+    const slot = this.slotFor({sentAt, cutoff});
     if (!slot || quoteStopReason(quote)) return false;
     const company = quotation.ref.parent.parent;
     if (await stopReason(company, quotation.id)) return false;
     const ref = this.jobs.doc(createHash("sha256").update(quotation.ref.path).digest("hex"));
     return this.db.runTransaction(async (tx) => {
       const [job, current] = await Promise.all([tx.get(ref), tx.get(quotation.ref)]);
-      if (job.data()?.state === "sending" || quoteStopReason(current.data())) return false;
+      const existingState = job.data()?.state;
+      if (["pending", "sending", "completed", "needs_review", "stopped"].includes(existingState) || quoteStopReason(current.data())) return false;
       tx.set(ref, {
-        companyId: this.companyId, quotationId: quotation.id, messageId, to, sentAt, cutoff,
-        state: "pending", index: slot.index, nextAt: new Date(slot.due),
+        companyId: this.companyId, quotationId: quotation.id, messageId, to, cc, sentAt, cutoff,
+        state: "pending", index: slot.index, reminderId: `${ref.id}:${slot.index}`, nextAt: new Date(slot.due),
       });
-      tx.update(quotation.ref, {nextReminderAt: new Date(slot.due)});
+      tx.update(quotation.ref, {remindersEnabled: true, remindersStopped: false, reminderStopReason: null, nextReminderAt: new Date(slot.due)});
       return true;
     });
   }
@@ -119,6 +144,24 @@ class QuotationReminders {
     const due = await this.jobs.where("nextAt", ">", new Date(0))
       .where("nextAt", "<=", new Date(this.now())).orderBy("nextAt").limit(25).get();
     for (const doc of due.docs) await this.process(doc.ref);
+  }
+
+  async status(companyId, quotationId) {
+    if (companyId !== this.companyId) return {status: "not_scheduled", nextAt: null, lastSentAt: null};
+    const path = `companies/${companyId}/quotations/${quotationId}`;
+    const ref = this.jobs.doc(createHash("sha256").update(path).digest("hex"));
+    const snapshot = await ref.get();
+    if (!snapshot.exists) return {status: "not_scheduled", nextAt: null, lastSentAt: null};
+    const data = snapshot.data() || {};
+    const quote = await this.db.collection("companies").doc(companyId).collection("quotations").doc(quotationId).get();
+    const stop = quoteStopReason(quote.exists ? quote.data() : null);
+    return {
+      status: stop ? "stopped" : (data.state || "not_scheduled"),
+      nextAt: data.nextAt || null,
+      lastSentAt: data.lastSentAt || null,
+      reason: stop || data.reason || null,
+      reminderId: data.reminderId || null,
+    };
   }
 
   async process(ref) {
@@ -153,23 +196,23 @@ class QuotationReminders {
       if (now > cutoff) return await stop("period_completed");
       const reason = await stopReason(company, job.quotationId);
       if (reason) return await stop(reason);
-      const slot = nextSlot({sentAt: job.sentAt, cutoff, fromIndex: job.index, now, calendar: this.calendar});
+      const slot = this.slotFor({sentAt: job.sentAt, cutoff, fromIndex: job.index, now});
       if (!slot) return await stop("period_completed");
       if (slot.due > now) {
         return await finish({state: "pending", index: slot.index, nextAt: new Date(slot.due)},
           {nextReminderAt: new Date(slot.due)});
       }
-      const sent = await this.graph.replyToOffer(job.companyId, job.messageId, job.to, TEXT[slot.index],
+      const sent = await this.graph.replyToOffer(job.companyId, job.messageId, job.to, job.cc || "", followUpBody(snapshot.data() || {}),
         async () => {
           if (this.now() > cutoff || dayKey(this.now()) !== dayKey(slot.due)) return "send_window_closed";
           return stopReason(company, job.quotationId);
         });
       if (sent.stopReason) return await stop(sent.stopReason);
       const sentDate = new Date(this.now());
-      const next = nextSlot({sentAt: job.sentAt, cutoff, fromIndex: slot.index + 1, now: this.now(), calendar: this.calendar});
+      const next = this.slotFor({sentAt: job.sentAt, cutoff, fromIndex: slot.index + 1, now: this.now()});
       const nextAt = next ? new Date(next.due) : null;
       await finish(
-        {state: next ? "pending" : "completed", index: next?.index ?? slot.index, nextAt, lastSentAt: sentDate},
+        {state: next ? "pending" : "completed", index: next?.index ?? slot.index, reminderId: next ? `${ref.id}:${next.index}` : job.reminderId, nextAt, lastSentAt: sentDate},
         {nextReminderAt: nextAt, lastReminderAt: sentDate, remindersStopped: !next,
           reminderStopReason: next ? null : "period_completed"},
       );
@@ -182,4 +225,4 @@ class QuotationReminders {
   }
 }
 
-module.exports = {QuotationReminders, holidayCalendar, cutoffFor, nextSlot, quoteStopReason, stopReason};
+module.exports = {QuotationReminders, holidayCalendar, cutoffFor, nextSlot, nextMemcoSlot, quoteStopReason, stopReason, followUpBody};

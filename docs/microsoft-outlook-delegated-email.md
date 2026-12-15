@@ -54,17 +54,17 @@ initial offer as an Outlook draft, retain its immutable message ID, and then sen
 it. Existing offers sent before activation have no thread reference and are not
 enrolled retroactively.
 
-Set `QUOTATION_HOLIDAYS_FROM` and `QUOTATION_HOLIDAYS_THROUGH` to the inclusive dates
-covered by the verified RBI Mumbai bank-holiday calendar. Set
-`QUOTATION_BANK_HOLIDAYS` to the comma-separated holiday dates in that range.
-Use YYYY-MM-DD for all dates. Maintain the calendar ahead of the next 30-day
-window. The worker skips Sundays and second/fourth Saturdays automatically.
-The dates are an operator-maintained calendar, with no runtime RBI lookup.
+The MEMCO worker uses fixed days 3, 6, 9, 12, 15, 18, 21, 24, 27 and 30 after
+the initial send at 10:30 IST. It shifts only a Sunday occurrence to Monday;
+Saturdays and bank holidays remain eligible, so the MEMCO worker does not
+require `QUOTATION_HOLIDAYS_FROM`, `QUOTATION_HOLIDAYS_THROUGH`, or
+`QUOTATION_BANK_HOLIDAYS`. Those variables remain available for any legacy or
+non-MEMCO scheduler that still uses the holiday-aware cadence.
 
 A continuously running Node backend checks due reminders every five minutes.
 The first offer carries its selected attachments. Follow-ups are text-only
-Outlook replies on days 3, 7, 14 and 28 at 10:30 IST. A blocked date moves to the
-next eligible day within the deadline. The sequence stops at 30 days or earlier
+Outlook replies on days 3, 6, 9, 12, 15, 18, 21, 24, 27 and 30 at 10:30 IST.
+Only a Sunday occurrence moves to Monday; later cadence dates do not shift. The sequence stops at 30 days or earlier
 quotation expiry, after the last reminder, on rejection/cancellation/revision,
 after manual stop, or when a linked sales order exists, including a draft order.
 Structured expiry fields and plain validity terms such as `30 days` are supported.
@@ -78,3 +78,14 @@ acceptance is uncertain or a process dies after claiming a job, review the
 original Outlook thread and the `needs_review` or `sending` job before taking
 action. The worker does not retry that send automatically. Review any old SMTP
 reminder jobs for the MEMCO workspace before activation.
+
+### MEMCO follow-up activation checklist
+
+Keep `QUOTATION_REMINDERS_ENABLED=false` until approval. After approval, configure
+the production Node backend with `QUOTATION_REMINDERS_ENABLED=true` and the exact
+`MEMCO_COMPANY_ID`, then restart that backend. Do not enable the legacy Firebase
+SMTP scheduler for MEMCO. Verify that a newly sent quotation response contains
+`remindersScheduled: true`, a pending job exists under
+`server_secrets/quotation_reminders/jobs`, and its `nextAt` is the next 10:30 IST
+cadence date. Historical quotations are not enrolled automatically; review and
+approve any migration separately before creating jobs.

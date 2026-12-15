@@ -8,6 +8,7 @@
     "start:local": "cross-env APP_ENV=local ENV_FILE=.env.local node server.js",
     "seed:local": "APP_ENV=local ENV_FILE=.env.local node scripts/seed-local-emulator.js",
     "smoke:local-auth": "APP_ENV=local ENV_FILE=.env.local node scripts/smoke-local-auth.js",
+    "report:memco-followups": "node scripts/report-memco-followups.js",
     "test": "node --test test_backend/*.test.js"
   },
   "dependencies": {

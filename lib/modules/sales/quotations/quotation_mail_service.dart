@@ -264,6 +264,20 @@ class MicrosoftEmailApi {
     return _decode(response);
   }
 
+  Future<Map<String, dynamic>> reminderStatus({
+    required String companyId,
+    required String quotationId,
+  }) async {
+    final response = await _client.get(
+      _uri('/api/email/quotation/reminder-status', {
+        'companyId': companyId,
+        'quotationId': quotationId,
+      }),
+      headers: await _headers(),
+    );
+    return _decode(response);
+  }
+
   Future<Uri> beginConnection(String companyId) async {
     final response = await _client.post(
       _uri('/api/auth/microsoft/start'),
