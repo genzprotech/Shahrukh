@@ -1,6 +1,6 @@
-import 'dart:html' as html;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class ReminderManagementScreen extends StatefulWidget {
   final String companyId;
@@ -13,6 +13,45 @@ class ReminderManagementScreen extends StatefulWidget {
 
 class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
   String _filter = 'all'; // all, pending, sent, failed, paused, completed
+  String _companyName = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCompanyName();
+  }
+
+  Future<void> _loadCompanyName() async {
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('companies')
+          .doc(widget.companyId)
+          .get();
+      final data = doc.data() ?? {};
+      final name =
+          (data['companyName'] ?? data['name'] ?? data['entityName'] ?? '')
+              .toString()
+              .trim();
+      if (mounted) setState(() => _companyName = name);
+    } catch (_) {
+      // The signature falls back to a plain "Regards," line.
+    }
+  }
+
+  String get _signature =>
+      _companyName.isEmpty ? 'Regards,' : 'Regards,\n$_companyName';
+
+  Future<void> _openWhatsApp(Map<String, dynamic> d) async {
+    final msg = Uri.encodeComponent('${d['subject'] ?? ''}\n\n${d['body'] ?? ''}');
+    final phone = (d['mobile'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
+    final url = phone.isNotEmpty ? 'https://wa.me/$phone?text=$msg' : 'https://wa.me/?text=$msg';
+    final opened = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open WhatsApp.')),
+      );
+    }
+  }
 
   Future<void> _updateStatus(String docId, String status) async {
     await FirebaseFirestore.instance
@@ -46,6 +85,12 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
     }, SetOptions(merge: true));
   }
 
+  static String _customerName(Map<String, dynamic> data, String fallback) =>
+      (data['companyName'] ?? data['customerName'] ?? data['name'] ?? fallback).toString();
+
+  static String _customerEmail(Map<String, dynamic> data) =>
+      (data['email'] ?? data['businessEmail'] ?? data['contactEmail'] ?? '').toString().trim();
+
   void _openScheduleDialog({required String kind}) {
     final toCtrl = TextEditingController();
     final refCtrl = TextEditingController();
@@ -58,6 +103,9 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
     );
     int intervalDays = kind == 'proforma_reminder' ? 2 : 7;
     int intervalHours = 0;
+    String customerId = '';
+    String customerName = '';
+    String mobile = '';
 
     showDialog(
       context: context,
@@ -87,19 +135,23 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                       decoration: const InputDecoration(labelText: 'Select Customer (CRM)'),
                       items: custDocs.map((d) {
                         final data = d.data();
-                        final name = (data['name'] ?? data['customerName'] ?? d.id).toString();
-                        final email = (data['email'] ?? data['contactEmail'] ?? '').toString();
+                        final name = _customerName(data, d.id);
+                        final email = _customerEmail(data);
                         return DropdownMenuItem<String>(
-                          value: '${d.id}||$email',
+                          value: d.id,
                           child: Text(email.isNotEmpty ? '$name ($email)' : name, overflow: TextOverflow.ellipsis),
                         );
                       }).toList(),
                       onChanged: (val) {
                         if (val == null) return;
-                        final parts = val.split('||');
-                        if (parts.length > 1 && parts[1].isNotEmpty) {
-                          toCtrl.text = parts[1];
-                        }
+                        final match = custDocs.where((d) => d.id == val);
+                        if (match.isEmpty) return;
+                        final data = match.first.data();
+                        customerId = val;
+                        customerName = _customerName(data, val);
+                        mobile = (data['phone'] ?? data['companyPhone'] ?? data['mobile'] ?? '').toString();
+                        final email = _customerEmail(data);
+                        if (email.isNotEmpty) toCtrl.text = email;
                       },
                     );
                   },
@@ -112,7 +164,7 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                 TextField(controller: subjectCtrl, decoration: const InputDecoration(labelText: 'Subject')),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<int>(
-                  value: intervalHours > 0 ? -1 : intervalDays,
+                  initialValue: intervalHours > 0 ? -1 : intervalDays,
                   decoration: const InputDecoration(labelText: 'Reminder Interval'),
                   items: const [
                     DropdownMenuItem(value: -1, child: Text('Hourly (1 hour)')),
@@ -148,19 +200,19 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                     ? [
                         {
                           'subject': 'Follow-up 1: Quotation $refNo Review & Confirmation',
-                          'body': 'Dear Customer,\n\nWe hope you had a chance to review our quotation $refNo. Please let us know if you need any additional details.\n\nRegards,\nMEMCO',
+                          'body': 'Dear Customer,\n\nWe hope you had a chance to review our quotation $refNo. Please let us know if you need any additional details.\n\n$_signature',
                         },
                         {
                           'subject': 'Follow-up 2: Technical or Commercial Clarifications ($refNo)',
-                          'body': 'Dear Customer,\n\nChecking in regarding quotation $refNo. We would be glad to clarify any technical specifications or commercial terms.\n\nRegards,\nMEMCO',
+                          'body': 'Dear Customer,\n\nChecking in regarding quotation $refNo. We would be glad to clarify any technical specifications or commercial terms.\n\n$_signature',
                         },
                         {
                           'subject': 'Follow-up 3: Production Slot & Delivery Schedule ($refNo)',
-                          'body': 'Dear Customer,\n\nWe are planning our upcoming production schedule and wanted to check if you are ready to proceed with quotation $refNo.\n\nRegards,\nMEMCO',
+                          'body': 'Dear Customer,\n\nWe are planning our upcoming production schedule and wanted to check if you are ready to proceed with quotation $refNo.\n\n$_signature',
                         },
                         {
                           'subject': 'Final Follow-up: Quotation $refNo Validity & Next Steps',
-                          'body': 'Dear Customer,\n\nThis is our final follow-up regarding quotation $refNo before its validity window closes. Please reach out if you would like us to extend or revise it.\n\nRegards,\nMEMCO',
+                          'body': 'Dear Customer,\n\nThis is our final follow-up regarding quotation $refNo before its validity window closes. Please reach out if you would like us to extend or revise it.\n\n$_signature',
                         },
                       ]
                     : null;
@@ -173,8 +225,11 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                   'kind': kind,
                   'toEmail': toCtrl.text.trim(),
                   'invoiceNumber': refNo,
+                  if (customerId.isNotEmpty) 'customerId': customerId,
+                  if (customerName.isNotEmpty) 'customerName': customerName,
+                  if (mobile.trim().isNotEmpty) 'mobile': mobile.trim(),
                   'subject': quotationFollowUps != null ? quotationFollowUps[0]['subject'] : subjectCtrl.text.trim(),
-                  'body': quotationFollowUps != null ? quotationFollowUps[0]['body'] : 'Dear Customer,\n\nThis is a gentle reminder regarding $refNo.\n\nRegards,\nMEMCO',
+                  'body': quotationFollowUps != null ? quotationFollowUps[0]['body'] : 'Dear Customer,\n\nThis is a gentle reminder regarding $refNo.\n\n$_signature',
                   'intervalDays': intervalDays,
                   'intervalHours': intervalHours,
                   if (kind == 'quotation_reminder') 'maxReminders': 4,
@@ -281,12 +336,7 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                             IconButton(
                               tooltip: 'Send WhatsApp',
                               icon: const Icon(Icons.chat_outlined, color: Colors.green, size: 18),
-                              onPressed: () {
-                                final msg = Uri.encodeComponent('${d['subject'] ?? ''}\n\n${d['body'] ?? ''}');
-                                final phone = (d['mobile'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
-                                final url = phone.isNotEmpty ? 'https://wa.me/$phone?text=$msg' : 'https://wa.me/?text=$msg';
-                                html.window.open(url, '_blank');
-                              },
+                              onPressed: () => _openWhatsApp(d),
                             ),
                             IconButton(
                               tooltip: 'Reschedule',
