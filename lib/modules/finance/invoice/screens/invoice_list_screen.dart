@@ -36,6 +36,9 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
   String _searchQuery = '';
   String _statusFilter = 'all';
   String _sortOption = 'date_desc';
+  String _invoiceTab = 'tax';
+  int _currentPage = 0;
+  static const int _pageSize = 25;
 
   @override
   void dispose() {
@@ -369,7 +372,36 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
         label: const Text('New Invoice', style: TextStyle(fontWeight: FontWeight.w800)),
         onPressed: () => _showCreateOptions(context),
       ),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: const Text('Tax Invoices'),
+                  selected: _invoiceTab == 'tax',
+                  onSelected: (_) => setState(() {
+                    _invoiceTab = 'tax';
+                    _currentPage = 0;
+                  }),
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: const Text('Export Invoices'),
+                  selected: _invoiceTab == 'export',
+                  onSelected: (_) => setState(() {
+                    _invoiceTab = 'export';
+                    _currentPage = 0;
+                  }),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _invoiceTab == 'tax'
+                ? _buildTaxInvoicesBody()
+                : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         stream: exportInvoicesRef
             .orderBy('createdAt', descending: true)
             .limit(100)
@@ -562,6 +594,464 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
             ],
           );
         },
+      ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTaxInvoicesBody() {
+    final taxInvoicesRef = FirebaseFirestore.instance
+        .collection('companies')
+        .doc(widget.companyId)
+        .collection('tax_invoices');
+
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: taxInvoicesRef.orderBy('invoiceDate', descending: true).snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(child: Text('Error: ${snapshot.error}', style: const TextStyle(color: Colors.red)));
+        }
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const _SkeletonListLoader();
+        }
+        final docs = snapshot.data?.docs ?? [];
+        final q = _searchQuery.trim().toLowerCase();
+
+        final filtered = docs.where((d) {
+          final data = d.data();
+          if (data['isDeleted'] == true) return false;
+          final invNo = (data['invoiceNumber'] ?? '').toString().toLowerCase();
+          final cust = (data['customerName'] ?? '').toString().toLowerCase();
+          final payStatus = (data['paymentStatus'] ?? data['status'] ?? '').toString().toLowerCase();
+          final matchesSearch = q.isEmpty || invNo.contains(q) || cust.contains(q);
+          final matchesStatus = _statusFilter == 'all' || payStatus == _statusFilter.toLowerCase();
+          return matchesSearch && matchesStatus;
+        }).toList();
+
+        if (_sortOption == 'amount_desc') {
+          filtered.sort((a, b) {
+            final ta = ((a.data()['totals'] as Map?)?['grandTotal'] as num?)?.toDouble() ?? 0.0;
+            final tb = ((b.data()['totals'] as Map?)?['grandTotal'] as num?)?.toDouble() ?? 0.0;
+            return tb.compareTo(ta);
+          });
+        } else if (_sortOption == 'customer_asc') {
+          filtered.sort((a, b) => (a.data()['customerName'] ?? '').toString().toLowerCase().compareTo((b.data()['customerName'] ?? '').toString().toLowerCase()));
+        }
+
+        final totalCount = filtered.length;
+        final totalPages = totalCount == 0 ? 1 : (totalCount / _pageSize).ceil();
+        final safePage = _currentPage.clamp(0, totalPages - 1);
+        final startIdx = safePage * _pageSize;
+        final endIdx = (startIdx + _pageSize).clamp(0, totalCount);
+        final pageItems = filtered.sublist(startIdx, endIdx);
+
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: 4,
+                    child: SizedBox(
+                      height: 38,
+                      child: TextField(
+                        controller: _searchController,
+                        onChanged: (v) => setState(() {
+                          _searchQuery = v;
+                          _currentPage = 0;
+                        }),
+                        decoration: InputDecoration(
+                          hintText: 'Search by Invoice No or Customer',
+                          prefixIcon: const Icon(Icons.search, size: 18, color: zMuted),
+                          suffixIcon: _searchQuery.isEmpty
+                              ? null
+                              : IconButton(
+                                  icon: const Icon(Icons.close, size: 17),
+                                  onPressed: () {
+                                    _searchController.clear();
+                                    setState(() {
+                                      _searchQuery = '';
+                                      _currentPage = 0;
+                                    });
+                                  },
+                                ),
+                          isDense: true,
+                          filled: true,
+                          fillColor: Colors.white,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: Colors.grey.shade300)),
+                          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: Colors.grey.shade300)),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Text('$totalCount invoices', style: const TextStyle(fontWeight: FontWeight.w600, color: zMuted)),
+                ],
+              ),
+            ),
+            Expanded(
+              child: pageItems.isEmpty
+                  ? _EmptyInvoiceState(hasSearch: q.isNotEmpty)
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                      itemCount: pageItems.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 8),
+                      itemBuilder: (context, idx) {
+                        final data = pageItems[idx].data();
+                        final invNo = (data['invoiceNumber'] ?? '').toString();
+                        final fy = (data['financialYear'] ?? '').toString();
+                        final cust = (data['customerName'] ?? '').toString();
+                        final dateStr = (data['invoiceDate'] ?? '').toString().split('T').first;
+                        final grandTotal = ((data['totals'] as Map?)?['grandTotal'] as num?)?.toDouble() ?? 0.0;
+                        final payStatus = (data['paymentStatus'] ?? 'FINAL').toString();
+
+                        return Card(
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            side: BorderSide(color: Colors.grey.shade200),
+                          ),
+                          child: ListTile(
+                            onTap: () => _showTaxInvoiceDetailDialog(context, pageItems[idx].id, data),
+                            title: Text('$invNo • $cust', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                            subtitle: Text('Date: $dateStr  |  FY: $fy  |  Status: $payStatus', style: const TextStyle(fontSize: 12, color: zMuted)),
+                            trailing: Text(
+                              '₹${grandTotal.toStringAsFixed(2)}',
+                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: zText),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            if (totalPages > 1)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.chevron_left),
+                      onPressed: safePage > 0 ? () => setState(() => _currentPage = safePage - 1) : null,
+                    ),
+                    Text('Page ${safePage + 1} of $totalPages', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    IconButton(
+                      icon: const Icon(Icons.chevron_right),
+                      onPressed: safePage < totalPages - 1 ? () => setState(() => _currentPage = safePage + 1) : null,
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _showTaxInvoiceDetailDialog(BuildContext context, String docId, Map<String, dynamic> data) {
+    final invNo = (data['invoiceNumber'] ?? '').toString();
+    final fy = (data['financialYear'] ?? '').toString();
+    final cust = (data['customerName'] ?? '').toString();
+    final dateStr = (data['invoiceDate'] ?? '').toString().split('T').first;
+    final totals = (data['totals'] as Map?) ?? {};
+    final grandTotal = (totals['grandTotal'] as num?)?.toDouble() ?? 0.0;
+    final taxable = (totals['totalTaxable'] as num?)?.toDouble() ?? 0.0;
+    final gst = (totals['totalGst'] as num?)?.toDouble() ?? 0.0;
+    final rec = (data['amountReceived'] as num?)?.toDouble() ?? 0.0;
+    final bal = (data['amountOutstanding'] as num?)?.toDouble() ?? 0.0;
+    final payStatus = (data['paymentStatus'] ?? '').toString();
+    final items = (data['items'] as List?) ?? [];
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Invoice $invNo ($fy)'),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('Customer: $cust', style: const TextStyle(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
+                Text('Date: $dateStr'),
+                Text('Payment Status: $payStatus'),
+                const Divider(height: 20),
+                const Text('Items:', style: TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 4),
+                ...items.map((it) {
+                  final m = it as Map;
+                  return Text('• ${m['productName'] ?? ''} — ₹${((m['totalAmount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}');
+                }),
+                const Divider(height: 20),
+                Text('Taxable: ₹${taxable.toStringAsFixed(2)}'),
+                Text('GST: ₹${gst.toStringAsFixed(2)}'),
+                Text('Grand Total: ₹${grandTotal.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                Text('Recorded Receipts: ₹${rec.toStringAsFixed(2)}'),
+                Text('Outstanding Balance: ₹${bal.toStringAsFixed(2)}'),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _showEditTaxInvoiceDialog(context, docId, data);
+            },
+            icon: const Icon(Icons.edit, size: 18),
+            label: const Text('Edit Invoice'),
+          ),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
+  void _showEditTaxInvoiceDialog(BuildContext context, String docId, Map<String, dynamic> data) {
+    final invNo = (data['invoiceNumber'] ?? '').toString();
+    final fy = (data['financialYear'] ?? '').toString();
+    final custCtrl = TextEditingController(text: (data['customerName'] ?? '').toString());
+    final dateCtrl = TextEditingController(text: (data['invoiceDate'] ?? '').toString().split('T').first);
+    final locCtrl = TextEditingController(text: (data['billToAddress'] ?? '').toString());
+    final contactCtrl = TextEditingController(text: (data['billToContactPerson'] ?? '').toString());
+    final mobileCtrl = TextEditingController(text: (data['billToMobile'] ?? '').toString());
+    final emailCtrl = TextEditingController(text: (data['billToEmail'] ?? '').toString());
+
+    final rawItems = (data['items'] as List?) ?? [];
+    final itemRows = (rawItems.isNotEmpty ? rawItems : [<String, dynamic>{}]).map((raw) {
+      final m = Map<String, dynamic>.from(raw as Map);
+      return {
+        'raw': m,
+        'prod': TextEditingController(text: (m['productName'] ?? '').toString()),
+        'qty': TextEditingController(text: ((m['quantity'] as num?) ?? 1).toString()),
+        'rate': TextEditingController(text: ((m['unitPrice'] as num?) ?? 0).toString()),
+        'gst': TextEditingController(text: ((m['gstAmount'] as num?) ?? 0).toString()),
+      };
+    }).toList();
+
+    final prevGrandTotal = ((data['totals'] as Map?)?['grandTotal'] as num?)?.toDouble() ?? 0.0;
+    final totalCtrl = TextEditingController(text: prevGrandTotal.toString());
+    final hasMissingPay = data['hasMissingPaymentInfo'] == true;
+    final prevOutstanding = (data['amountOutstanding'] as num?)?.toDouble() ?? prevGrandTotal;
+
+    bool saving = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('Edit Invoice $invNo ($fy)'),
+          content: SizedBox(
+            width: 540,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    enabled: false,
+                    decoration: const InputDecoration(labelText: 'Invoice Number (Preserved)'),
+                    controller: TextEditingController(text: invNo),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(controller: custCtrl, decoration: const InputDecoration(labelText: 'Customer Name')),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: dateCtrl, decoration: const InputDecoration(labelText: 'Invoice Date (YYYY-MM-DD)'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: locCtrl, decoration: const InputDecoration(labelText: 'Location / Address'))),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: contactCtrl, decoration: const InputDecoration(labelText: 'Contact Person'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: mobileCtrl, decoration: const InputDecoration(labelText: 'Mobile'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: emailCtrl, decoration: const InputDecoration(labelText: 'Email'))),
+                    ],
+                  ),
+                  const Divider(height: 20),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Line Items', style: TextStyle(fontWeight: FontWeight.w700)),
+                      TextButton.icon(
+                        onPressed: () {
+                          setDialogState(() {
+                            itemRows.add({
+                              'raw': <String, dynamic>{},
+                              'prod': TextEditingController(),
+                              'qty': TextEditingController(text: '1'),
+                              'rate': TextEditingController(text: '0'),
+                              'gst': TextEditingController(text: '0'),
+                            });
+                          });
+                        },
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('Add Item'),
+                      ),
+                    ],
+                  ),
+                  ...itemRows.asMap().entries.map((entry) {
+                    final idx = entry.key;
+                    final row = entry.value;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        children: [
+                          Expanded(flex: 3, child: TextField(controller: row['prod'] as TextEditingController, decoration: InputDecoration(labelText: 'Product ${idx + 1}'))),
+                          const SizedBox(width: 6),
+                          Expanded(child: TextField(controller: row['qty'] as TextEditingController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Qty'))),
+                          const SizedBox(width: 6),
+                          Expanded(child: TextField(controller: row['rate'] as TextEditingController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Rate'))),
+                          const SizedBox(width: 6),
+                          Expanded(child: TextField(controller: row['gst'] as TextEditingController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'GST'))),
+                          if (itemRows.length > 1)
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                              onPressed: () => setDialogState(() => itemRows.removeAt(idx)),
+                            ),
+                        ],
+                      ),
+                    );
+                  }),
+                  const SizedBox(height: 8),
+                  TextField(controller: totalCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Grand Total')),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: saving ? null : () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      setDialogState(() => saving = true);
+                      try {
+                        double totalTaxable = 0.0;
+                        double totalGst = 0.0;
+                        final updatedItems = <Map<String, dynamic>>[];
+                        for (final row in itemRows) {
+                          final m = Map<String, dynamic>.from(row['raw'] as Map<String, dynamic>);
+                          final qty = double.tryParse((row['qty'] as TextEditingController).text.trim()) ?? 1.0;
+                          final rate = double.tryParse((row['rate'] as TextEditingController).text.trim()) ?? 0.0;
+                          final gst = double.tryParse((row['gst'] as TextEditingController).text.trim()) ?? 0.0;
+                          final taxable = qty * rate;
+                          totalTaxable += taxable;
+                          totalGst += gst;
+                          m['productName'] = (row['prod'] as TextEditingController).text.trim();
+                          m['quantity'] = qty;
+                          m['unitPrice'] = rate;
+                          m['taxableValue'] = taxable;
+                          m['gstAmount'] = gst;
+                          m['totalAmount'] = taxable + gst;
+                          updatedItems.add(m);
+                        }
+
+                        final grandTotal = double.tryParse(totalCtrl.text.trim()) ?? (totalTaxable + totalGst);
+                        final rec = (data['amountReceived'] as num?)?.toDouble() ?? 0.0;
+                        final totalChanged = (grandTotal - prevGrandTotal).abs() > 0.01;
+                        final newBal = totalChanged ? (grandTotal - rec).clamp(0.0, double.infinity) : prevOutstanding;
+
+                        final db = FirebaseFirestore.instance;
+                        final companyRef = db.collection('companies').doc(widget.companyId);
+                        final batch = db.batch();
+
+                        batch.update(companyRef.collection('tax_invoices').doc(docId), {
+                          'customerName': custCtrl.text.trim(),
+                          'billToName': custCtrl.text.trim(),
+                          'invoiceDate': dateCtrl.text.trim(),
+                          'billToAddress': locCtrl.text.trim(),
+                          'billToContactPerson': contactCtrl.text.trim(),
+                          'billToMobile': mobileCtrl.text.trim(),
+                          'billToEmail': emailCtrl.text.trim(),
+                          'items': updatedItems,
+                          'totals': {
+                            'totalTaxable': totalTaxable,
+                            'totalGst': totalGst,
+                            'grandTotal': grandTotal,
+                          },
+                          'amountOutstanding': newBal,
+                          'recordedBalance': newBal,
+                          'hasMissingPaymentInfo': hasMissingPay,
+                          'updatedAt': FieldValue.serverTimestamp(),
+                          'updatedBy': widget.userUid,
+                        });
+
+                        batch.update(companyRef.collection('outstanding_ledger').doc(docId), {
+                          'customerName': custCtrl.text.trim(),
+                          'invoiceDate': dateCtrl.text.trim(),
+                          'totalAmount': grandTotal,
+                          'baseTotalAmount': grandTotal,
+                          'amountOutstanding': newBal,
+                          'baseAmountOutstanding': newBal,
+                          'hasMissingPaymentInfo': hasMissingPay,
+                          'updatedAt': FieldValue.serverTimestamp(),
+                        });
+
+                        // Sync with sales_report_historical if matching record exists
+                        final srcSheet = (data['sourceSheet'] ?? '').toString();
+                        if (srcSheet.isNotEmpty) {
+                          final histSnap = await companyRef
+                              .collection('sales_report_historical')
+                              .where('invoiceNumber', isEqualTo: invNo)
+                              .where('sourceSheet', isEqualTo: srcSheet)
+                              .limit(1)
+                              .get();
+                          if (histSnap.docs.isNotEmpty) {
+                            batch.update(histSnap.docs.first.reference, {
+                              'customerName': custCtrl.text.trim(),
+                              'totalAmount': grandTotal,
+                              'recordedBalance': newBal,
+                              'productDescription': updatedItems.map((i) => i['productName']).join(', '),
+                              'updatedAt': FieldValue.serverTimestamp(),
+                            });
+                          }
+                        }
+
+                        batch.set(companyRef.collection('audit_logs').doc(), {
+                          'action': 'UPDATE_HISTORICAL_INVOICE',
+                          'module': 'TAX_INVOICE',
+                          'invoiceId': docId,
+                          'invoiceNumber': invNo,
+                          'previousTotal': prevGrandTotal,
+                          'newTotal': grandTotal,
+                          'userUid': widget.userUid,
+                          'companyId': widget.companyId,
+                          'timestamp': FieldValue.serverTimestamp(),
+                        });
+
+                        await batch.commit();
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Invoice $invNo updated')),
+                          );
+                        }
+                      } catch (e) {
+                        setDialogState(() => saving = false);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Update failed: $e'), backgroundColor: Colors.red),
+                          );
+                        }
+                      }
+                    },
+              child: Text(saving ? 'Saving...' : 'Save Changes'),
+            ),
+          ],
+        ),
       ),
     );
   }

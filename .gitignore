@@ -61,3 +61,4 @@ node_modules/
 *.orig
 lib/modules/memco_income_tax_calculator 2/
 functions/.secret.local
+.local_emulator_data/
