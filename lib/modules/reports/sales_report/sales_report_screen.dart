@@ -5,7 +5,11 @@ import 'package:provider/provider.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:intl/intl.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:excel/excel.dart' as xl;
+import 'package:firebase_auth/firebase_auth.dart';
 
+import 'excel_bulk_import_service.dart';
 import 'sales_report_controller.dart';
 import 'sales_report_details.dart';
 import 'sales_intelligence_screen.dart';
@@ -50,6 +54,158 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
   void dispose() {
     _tabController.dispose();
     super.dispose();
+  }
+
+  Future<void> _openExcelUploadDialog() async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['xlsx'],
+      withData: true,
+    );
+    if (picked == null || picked.files.isEmpty || picked.files.first.bytes == null) return;
+
+    final file = picked.files.first;
+    final xl.Excel wb;
+    try {
+      wb = ExcelBulkImportService.decodeWorkbook(file.bytes!);
+    } catch (error) {
+      _showImportError('Unable to read the workbook: $error');
+      return;
+    }
+    final sheets = wb.tables.keys.toList();
+    if (sheets.isEmpty || !mounted) return;
+
+    String selectedSheet = sheets.last;
+    List<ExcelInvoiceRow> previewRows = ExcelBulkImportService.parseSheet(wb, selectedSheet);
+    bool importing = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final totalVal = previewRows.fold<double>(0, (s, r) => s + r.totalValue);
+          final totalRec = previewRows.fold<double>(0, (s, r) => s + (r.recAmount ?? 0));
+          return AlertDialog(
+            title: Text('Upload Excel: ${file.name}'),
+            content: SizedBox(
+              width: 600,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  DropdownButton<String>(
+                    value: selectedSheet,
+                    isExpanded: true,
+                    items: sheets.map((s) => DropdownMenuItem(value: s, child: Text('Worksheet: $s'))).toList(),
+                    onChanged: (v) {
+                      if (v != null) {
+                        setDialogState(() {
+                          selectedSheet = v;
+                          previewRows = ExcelBulkImportService.parseSheet(wb, v);
+                        });
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Text('Rows: ${previewRows.length} | Sales: ₹${totalVal.toStringAsFixed(2)} | Received: ₹${totalRec.toStringAsFixed(2)}',
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 220,
+                    child: ListView.builder(
+                      itemCount: previewRows.take(25).length,
+                      itemBuilder: (_, i) {
+                        final r = previewRows[i];
+                        return ListTile(
+                          dense: true,
+                          title: Text('${r.invoiceNumber} • ${r.customerName}'),
+                          subtitle: Text('${r.invoiceDate} | ${r.productDescription} | ${r.paymentStatus}'),
+                          trailing: Text('₹${r.totalValue.toStringAsFixed(2)}'),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: importing ? null : () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+              ElevatedButton(
+                onPressed: importing || previewRows.isEmpty
+                    ? null
+                    : () async {
+                        setDialogState(() => importing = true);
+                        final uid = FirebaseAuth.instance.currentUser?.uid ?? 'excel_import';
+                        try {
+                          final res = await ExcelBulkImportService.commitImport(
+                            companyId: widget.companyId,
+                            userUid: uid,
+                            rows: previewRows,
+                            fileName: file.name,
+                          );
+                          if (ctx.mounted) Navigator.of(ctx).pop();
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Imported ${res['imported']} invoices (${res['skippedDuplicates']} duplicates skipped)')),
+                            );
+                          }
+                        } catch (error) {
+                          if (ctx.mounted) setDialogState(() => importing = false);
+                          _showImportError('Unable to import invoices: $error');
+                        }
+                      },
+                child: Text(importing ? 'Importing...' : 'Confirm Import'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _showImportError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: Colors.red.shade700),
+    );
+  }
+
+  void _showImportHistoryDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Excel Import History'),
+        content: SizedBox(
+          width: 480,
+          height: 300,
+          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: FirebaseFirestore.instance
+                .collection('companies')
+                .doc(widget.companyId)
+                .collection('import_history')
+                .orderBy('importedAt', descending: true)
+                .limit(20)
+                .snapshots(),
+            builder: (context, snap) {
+              if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+              final docs = snap.data!.docs;
+              if (docs.isEmpty) return const Center(child: Text('No import history yet.'));
+              return ListView.builder(
+                itemCount: docs.length,
+                itemBuilder: (_, i) {
+                  final d = docs[i].data();
+                  return ListTile(
+                    title: Text(d['fileName']?.toString() ?? 'Excel Import'),
+                    subtitle: Text('Imported: ${d['importedCount'] ?? 0} | Skipped: ${d['skippedDuplicates'] ?? 0} | Payments: ${d['paymentsCreated'] ?? 0}'),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Close'))],
+      ),
+    );
   }
 
   @override
@@ -271,6 +427,21 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
                           : () => _importHistoricalSales(context, controller),
                       icon: const Icon(Icons.upload_file_rounded, size: 16),
                       label: const Text('Import actual sales'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _openExcelUploadDialog,
+                      icon: const Icon(Icons.post_add_rounded, size: 16),
+                      label: const Text('Bulk import invoices'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: ExcelBulkImportService.downloadTemplate,
+                      icon: const Icon(Icons.description_outlined, size: 16),
+                      label: const Text('Download template'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _showImportHistoryDialog,
+                      icon: const Icon(Icons.history_rounded, size: 16),
+                      label: const Text('Import history'),
                     ),
                   ],
                 ),

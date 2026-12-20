@@ -240,7 +240,7 @@ class SalesReportService {
   }
 
   static List<HistoricalSaleRow> parseHistoricalSales(Uint8List bytes) {
-    final workbook = Excel.decodeBytes(_normalizeWorkbookForImport(bytes));
+    final workbook = Excel.decodeBytes(normalizeWorkbookForImport(bytes));
     final sales = <HistoricalSaleRow>[];
     final seen = <String>{};
 
@@ -290,7 +290,7 @@ class SalesReportService {
         }
 
         final customerName = _readText(row, customerColumn);
-        if (_isCancelled(customerName)) continue;
+        if (isCancelled(customerName)) continue;
 
         final totalAmount = _readNumericCell(rows, rowIndex, totalColumn);
         if (customerName.isEmpty || totalAmount == null || totalAmount <= 0) {
@@ -354,7 +354,7 @@ class SalesReportService {
     return sales;
   }
 
-  static Uint8List _normalizeWorkbookForImport(Uint8List bytes) {
+  static Uint8List normalizeWorkbookForImport(Uint8List bytes) {
     final archive = ZipDecoder().decodeBytes(bytes);
     var changed = false;
     final stylesFile = archive.findFile('xl/styles.xml');
@@ -430,7 +430,7 @@ class SalesReportService {
     return Uint8List.fromList(normalizedBytes);
   }
 
-  static bool _isCancelled(String customerName) {
+  static bool isCancelled(String customerName) {
     final normalized = customerName.trim().toUpperCase();
     return normalized == 'CAN' || normalized.contains('CANCEL');
   }
