@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Dry-run parser & reconciler for historical sales invoices (Apr 2025 - Nov 2026)."""
+"""Dry-run parser & reconciler for historical sales invoices (Apr 2025 - Nov 2026).
+
+Usage: python3 scripts/reconcile_historical_invoices.py <sales_workbook.xlsx> [output.json]
+"""
 
 import datetime
 import json
@@ -9,7 +12,6 @@ from collections import defaultdict
 from pathlib import Path
 import openpyxl
 
-EXCEL_PATH = "/Users/sarfarazbaig/Desktop/SALES BILL FOR NOV - 2026.xlsx"
 START_DATE = datetime.date(2025, 4, 1)
 END_DATE = datetime.date(2026, 11, 30)
 
@@ -101,8 +103,11 @@ def map_headers(row):
 
 
 def main():
-    out_path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/historical_invoices_dryrun.json"
-    wb = openpyxl.load_workbook(EXCEL_PATH, read_only=True, data_only=True)
+    if len(sys.argv) < 2:
+        sys.exit("Usage: reconcile_historical_invoices.py <sales_workbook.xlsx> [output.json]")
+    excel_path = sys.argv[1]
+    out_path = sys.argv[2] if len(sys.argv) > 2 else "/tmp/historical_invoices_dryrun.json"
+    wb = openpyxl.load_workbook(excel_path, read_only=True, data_only=True)
 
     records = []
     discrepancies = {

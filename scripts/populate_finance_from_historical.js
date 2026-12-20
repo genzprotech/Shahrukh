@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Populates `payments`, `outstanding`, and GST/TDS reconciliation fields
- * from the 1,734 imported `tax_invoices` in memco-erp-local (memco-demo).
+ * from the historically imported `tax_invoices` in memco-erp-local (memco-demo).
  * Idempotent: uses deterministic doc IDs (`hist_pay_${invoiceId}` and `${invoiceId}`).
  */
 

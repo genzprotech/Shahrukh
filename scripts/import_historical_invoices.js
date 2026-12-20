@@ -2,6 +2,7 @@
 /**
  * Bulk historical invoice importer for memco-erp-local (company: memco-demo).
  * Reads normalized JSON from reconcile_historical_invoices.py.
+ * Usage: node scripts/import_historical_invoices.js <historical_invoices.json>
  */
 
 const fs = require("fs");
@@ -9,9 +10,13 @@ const admin = require("firebase-admin");
 
 const PROJECT_ID = process.env.GCLOUD_PROJECT || "memco-erp-local";
 const COMPANY_ID = process.env.COMPANY_ID || "memco-demo";
-const INPUT_PATH =
-  process.argv[2] ||
-  "/Users/sarfarazbaig/.gemini/antigravity/brain/f4d9d6f9-7a00-497e-81a8-fba2bfecb734/scratch/historical_invoices_dryrun.json";
+const INPUT_PATH = process.argv[2];
+
+if (!INPUT_PATH) {
+  throw new Error(
+    "Usage: node scripts/import_historical_invoices.js <historical_invoices.json>"
+  );
+}
 
 if (!process.env.FIRESTORE_EMULATOR_HOST) {
   throw new Error("FIRESTORE_EMULATOR_HOST must be set for local import.");

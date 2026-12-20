@@ -1,8 +1,8 @@
-// ignore_for_file: avoid_web_libraries_in_flutter
-
 import 'dart:convert';
-import 'dart:html' as html;
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 class YearlyComparisonScreen extends StatefulWidget {
@@ -15,20 +15,56 @@ class YearlyComparisonScreen extends StatefulWidget {
 }
 
 class _YearlyComparisonScreenState extends State<YearlyComparisonScreen> {
-  String _baseFy = '2025-26';
-  String _compareFy = '2026-27';
-  bool _correspondingPeriodOnly = true; // Apr-Nov vs Apr-Nov
-  int _maxMonthInPeriod = 11; // November
+  static final int _currentFyStartYear =
+      DateTime.now().month >= 4 ? DateTime.now().year : DateTime.now().year - 1;
+  String _baseFy = _fyLabel(_currentFyStartYear - 1);
+  String _compareFy = _fyLabel(_currentFyStartYear);
+  bool _correspondingPeriodOnly = true; // Same months of each FY, up to the current month
+  final int _maxMonthInPeriod = DateTime.now().month;
   String _drillTab = 'monthly'; // monthly, product, customer, geo, invertech, forecast
 
-  final List<Map<String, dynamic>> _pipelineOrders = [
-    {'project': 'Simar Project', 'model': 'Invertech 400', 'qty': 80, 'status': 'Confirmed', 'rate': 0.0},
-    {'project': 'Simar Project', 'model': 'Invertech 400 A/4', 'qty': 100, 'status': 'Confirmed', 'rate': 0.0},
-    {'project': 'Reliance', 'model': 'Invertech 240', 'qty': 250, 'status': 'Expected', 'rate': 0.0},
-    {'project': 'L&T Dahej', 'model': 'Invertech 400', 'qty': 150, 'status': 'Expected', 'rate': 0.0},
-    {'project': 'L&T Chennai', 'model': 'Invertech 400', 'qty': 750, 'status': 'Expected', 'rate': 0.0},
-    {'project': 'L&T Water Vertical', 'model': 'Invermig 250', 'qty': 20, 'status': 'Expected', 'rate': 0.0},
-  ];
+  static String _fyLabel(int startYear) =>
+      '$startYear-${(startYear + 1).toString().substring(2)}';
+
+  late final Stream<List<Map<String, dynamic>>> _pipelineStream =
+      _pipelineOrdersStream();
+
+  /// Open sales orders (not completed, cancelled or dispatched) make up the
+  /// production pipeline, one row per line item.
+  Stream<List<Map<String, dynamic>>> _pipelineOrdersStream() {
+    return FirebaseFirestore.instance
+        .collection('companies')
+        .doc(widget.companyId)
+        .collection('sales_orders')
+        .snapshots()
+        .map((snapshot) {
+      final rows = <Map<String, dynamic>>[];
+      for (final doc in snapshot.docs) {
+        final data = doc.data();
+        if (data['isDeleted'] == true) continue;
+        final status = (data['status'] ?? 'draft').toString().toLowerCase();
+        final dispatchStatus = (data['dispatchStatus'] ?? '').toString().toLowerCase();
+        const closed = {'completed', 'cancelled', 'shipped', 'delivered', 'dispatched'};
+        if (closed.contains(status) || closed.contains(dispatchStatus)) continue;
+
+        final project = (data['customerName'] ?? data['clientName'] ?? '').toString().trim();
+        final items = (data['items'] as List?) ?? const [];
+        for (final raw in items.whereType<Map>()) {
+          if (raw['isScopeItem'] == true) continue;
+          final model = (raw['name'] ?? raw['productName'] ?? raw['description'] ?? '').toString().trim();
+          final qty = (raw['quantity'] as num?)?.round() ?? 0;
+          if (model.isEmpty || qty <= 0) continue;
+          rows.add({
+            'project': project.isEmpty ? '-' : project,
+            'model': model,
+            'qty': qty,
+            'status': status.isEmpty ? '-' : '${status[0].toUpperCase()}${status.substring(1)}',
+          });
+        }
+      }
+      return rows;
+    });
+  }
 
   static const List<int> _fyMonths = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3];
   static const Map<int, String> _monthNames = {
@@ -52,10 +88,10 @@ class _YearlyComparisonScreenState extends State<YearlyComparisonScreen> {
     return '$sign${_fmtInr(diff)} ($sign${pct.toStringAsFixed(1)}%)';
   }
 
-  void _exportCsv(
+  Future<void> _exportCsv(
     Map<String, _FySummary> summaries,
     List<int> months,
-  ) {
+  ) async {
     final b = summaries[_baseFy]!;
     final c = summaries[_compareFy]!;
     final buf = StringBuffer();
@@ -85,13 +121,11 @@ class _YearlyComparisonScreenState extends State<YearlyComparisonScreen> {
       buf.writeln('${_monthNames[m]},${bm.total.toStringAsFixed(2)},${cm.total.toStringAsFixed(2)},${bm.received.toStringAsFixed(2)},${cm.received.toStringAsFixed(2)}');
     }
 
-    final bytes = utf8.encode(buf.toString());
-    final blob = html.Blob([bytes], 'text/csv');
-    final url = html.Url.createObjectUrlFromBlob(blob);
-    html.AnchorElement(href: url)
-      ..setAttribute('download', 'yearly_comparison_${_baseFy}_vs_$_compareFy.csv')
-      ..click();
-    html.Url.revokeObjectUrl(url);
+    await FilePicker.platform.saveFile(
+      dialogTitle: 'Export Yearly Comparison',
+      fileName: 'yearly_comparison_${_baseFy}_vs_$_compareFy.csv',
+      bytes: Uint8List.fromList(utf8.encode(buf.toString())),
+    );
   }
 
   @override
@@ -353,42 +387,60 @@ class _YearlyComparisonScreenState extends State<YearlyComparisonScreen> {
             const Divider(height: 24),
             const Text('Model-Wise Projected Sales & Production Plan (Pipeline)', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
             const SizedBox(height: 8),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: DataTable(
-                columns: const [
-                  DataColumn(label: Text('Project / Customer')),
-                  DataColumn(label: Text('Model')),
-                  DataColumn(label: Text('Qty (Machines)')),
-                  DataColumn(label: Text('Status')),
-                ],
-                rows: _pipelineOrders.map((o) => DataRow(cells: [
-                  DataCell(Text(o['project'].toString())),
-                  DataCell(Text(o['model'].toString(), style: const TextStyle(fontWeight: FontWeight.w600))),
-                  DataCell(Text('${o['qty']}')),
-                  DataCell(Text(o['status'].toString())),
-                ])).toList(),
-              ),
+            StreamBuilder<List<Map<String, dynamic>>>(
+              stream: _pipelineStream,
+              builder: (context, pipelineSnapshot) {
+                if (pipelineSnapshot.hasError) {
+                  return Text('Error: ${pipelineSnapshot.error}', style: const TextStyle(color: Colors.red));
+                }
+                if (!pipelineSnapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final pipelineOrders = pipelineSnapshot.data!;
+                if (pipelineOrders.isEmpty) {
+                  return const Text('No open sales orders in the pipeline.');
+                }
+                final byModel = <String, int>{};
+                int totalUnits = 0;
+                for (final o in pipelineOrders) {
+                  final m = o['model'].toString();
+                  final q = o['qty'] as int;
+                  byModel[m] = (byModel[m] ?? 0) + q;
+                  totalUnits += q;
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: DataTable(
+                        columns: const [
+                          DataColumn(label: Text('Project / Customer')),
+                          DataColumn(label: Text('Model')),
+                          DataColumn(label: Text('Qty (Machines)')),
+                          DataColumn(label: Text('Status')),
+                        ],
+                        rows: pipelineOrders.map((o) => DataRow(cells: [
+                          DataCell(Text(o['project'].toString())),
+                          DataCell(Text(o['model'].toString(), style: const TextStyle(fontWeight: FontWeight.w600))),
+                          DataCell(Text('${o['qty']}')),
+                          DataCell(Text(o['status'].toString())),
+                        ])).toList(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 6,
+                      children: [
+                        ...byModel.entries.map((e) => Chip(label: Text('${e.key}: ${e.value} machines'))),
+                        Chip(label: Text('Total Pipeline: $totalUnits machines', style: const TextStyle(fontWeight: FontWeight.w700))),
+                      ],
+                    ),
+                  ],
+                );
+              },
             ),
-            const SizedBox(height: 10),
-            Builder(builder: (_) {
-              final byModel = <String, int>{};
-              int totalUnits = 0;
-              for (final o in _pipelineOrders) {
-                final m = o['model'].toString();
-                final q = o['qty'] as int;
-                byModel[m] = (byModel[m] ?? 0) + q;
-                totalUnits += q;
-              }
-              return Wrap(
-                spacing: 12,
-                runSpacing: 6,
-                children: [
-                  ...byModel.entries.map((e) => Chip(label: Text('${e.key}: ${e.value} machines'))),
-                  Chip(label: Text('Total Pipeline: $totalUnits machines', style: const TextStyle(fontWeight: FontWeight.w700))),
-                ],
-              );
-            }),
           ],
         ),
       ),
