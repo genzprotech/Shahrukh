@@ -49,7 +49,11 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
     final toCtrl = TextEditingController();
     final refCtrl = TextEditingController();
     final subjectCtrl = TextEditingController(
-      text: kind == 'outstanding_reminder' ? 'Payment Reminder: Outstanding Invoice' : 'Payment Reminder: Proforma Invoice',
+      text: kind == 'outstanding_reminder'
+          ? 'Payment Reminder: Outstanding Invoice'
+          : kind == 'proforma_reminder'
+              ? 'Payment Reminder: Proforma Invoice'
+              : 'Follow-up Reminder: Quotation',
     );
     int intervalDays = kind == 'proforma_reminder' ? 2 : 7;
 
@@ -57,7 +61,11 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(kind == 'outstanding_reminder' ? 'Schedule Outstanding Reminder' : 'Schedule Proforma Reminder'),
+          title: Text(kind == 'outstanding_reminder'
+              ? 'Schedule Outstanding Reminder'
+              : kind == 'proforma_reminder'
+                  ? 'Schedule Proforma Reminder'
+                  : 'Schedule Quotation Reminder'),
           content: SizedBox(
             width: 440,
             child: Column(
@@ -101,6 +109,7 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                   'subject': subjectCtrl.text.trim(),
                   'body': 'Dear Customer,\n\nThis is a gentle reminder regarding ${refCtrl.text.trim()}.\n\nRegards,\nMEMCO',
                   'intervalDays': intervalDays,
+                  if (kind == 'quotation_reminder') 'maxReminders': 4,
                   'scheduledAt': Timestamp.fromDate(next),
                   'status': 'pending',
                   'reminderCount': 0,
@@ -131,6 +140,11 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
             onPressed: () => _openScheduleDialog(kind: 'proforma_reminder'),
             icon: const Icon(Icons.receipt_long),
             label: const Text('Proforma'),
+          ),
+          TextButton.icon(
+            onPressed: () => _openScheduleDialog(kind: 'quotation_reminder'),
+            icon: const Icon(Icons.request_quote_outlined),
+            label: const Text('Quotation'),
           ),
         ],
       ),
