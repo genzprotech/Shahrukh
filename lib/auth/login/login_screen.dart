@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:ui';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import 'package:QUIK/auth/register/register_screen_local.dart' as reg;
@@ -90,6 +91,11 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => _loading = true);
 
     try {
+      if (kIsWeb) {
+        await FirebaseAuth.instance.setPersistence(
+          _rememberMe ? Persistence.LOCAL : Persistence.SESSION,
+        );
+      }
       await FirebaseAuth.instance.signInWithEmailAndPassword(
         email: email,
         password: pass,
@@ -109,6 +115,10 @@ class _LoginScreenState extends State<LoginScreen> {
         'too-many-requests' =>
           'Too many wrong attempts. Please wait and try again.',
         'user-disabled' => 'This account has been disabled.',
+        'network-request-failed' =>
+          'Authentication server unavailable. Please ensure local emulators are running.',
+        'user-token-expired' =>
+          'Your session has expired. Please sign in again.',
         _ => 'Wrong email address or password.',
       };
 

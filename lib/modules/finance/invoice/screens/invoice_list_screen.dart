@@ -46,6 +46,211 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
     super.dispose();
   }
 
+  void _showUploadInvoiceDialog(BuildContext context) {
+    final invNoCtrl = TextEditingController();
+    final fyCtrl = TextEditingController(text: '2026-27');
+    final dateCtrl = TextEditingController(text: DateTime.now().toIso8601String().split('T').first);
+    final custCtrl = TextEditingController();
+    final prodCtrl = TextEditingController();
+    final hsnCtrl = TextEditingController();
+    final qtyCtrl = TextEditingController(text: '1');
+    final rateCtrl = TextEditingController(text: '0');
+    final gstCtrl = TextEditingController(text: '0');
+    final totalCtrl = TextEditingController(text: '0');
+    String uploadType = 'PDF';
+    bool historicalMode = true;
+    bool saving = false;
+    String? validationError;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Upload Invoice (PDF / Bulk Excel)'),
+          content: SizedBox(
+            width: 520,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      ChoiceChip(
+                        label: const Text('PDF Invoice'),
+                        selected: uploadType == 'PDF',
+                        onSelected: (_) => setDialogState(() => uploadType = 'PDF'),
+                      ),
+                      const SizedBox(width: 8),
+                      ChoiceChip(
+                        label: const Text('Bulk Excel'),
+                        selected: uploadType == 'EXCEL',
+                        onSelected: (_) => setDialogState(() => uploadType = 'EXCEL'),
+                      ),
+                    ],
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Historical Import Mode (No Inventory Deduction)'),
+                    value: historicalMode,
+                    onChanged: (v) => setDialogState(() => historicalMode = v),
+                  ),
+                  if (validationError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(validationError!, style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w600)),
+                    ),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: invNoCtrl, decoration: const InputDecoration(labelText: 'Invoice Number *'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: fyCtrl, decoration: const InputDecoration(labelText: 'Financial Year *'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: dateCtrl, decoration: const InputDecoration(labelText: 'Date (YYYY-MM-DD)'))),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(controller: custCtrl, decoration: const InputDecoration(labelText: 'Customer Name *')),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(flex: 2, child: TextField(controller: prodCtrl, decoration: const InputDecoration(labelText: 'Product / Description'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: hsnCtrl, decoration: const InputDecoration(labelText: 'HSN'))),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: qtyCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Qty'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: rateCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Rate'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: gstCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'GST'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: totalCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Total *'))),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: saving ? null : () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final invNo = invNoCtrl.text.trim();
+                      final fy = fyCtrl.text.trim();
+                      final cust = custCtrl.text.trim();
+                      if (invNo.isEmpty || fy.isEmpty || cust.isEmpty) {
+                        setDialogState(() => validationError = 'Invoice Number, Financial Year, and Customer Name are required.');
+                        return;
+                      }
+                      setDialogState(() {
+                        saving = true;
+                        validationError = null;
+                      });
+                      try {
+                        final db = FirebaseFirestore.instance;
+                        final companyRef = db.collection('companies').doc(widget.companyId);
+                        final lockId = '${fy}_${invNo.replaceAll('/', '_')}';
+                        final lockSnap = await companyRef.collection('invoice_number_locks').doc(lockId).get();
+                        if (lockSnap.exists) {
+                          setDialogState(() {
+                            saving = false;
+                            validationError = 'Duplicate invoice detected: $invNo ($fy) already exists.';
+                          });
+                          return;
+                        }
+
+                        final qty = double.tryParse(qtyCtrl.text.trim()) ?? 1.0;
+                        final rate = double.tryParse(rateCtrl.text.trim()) ?? 0.0;
+                        final gst = double.tryParse(gstCtrl.text.trim()) ?? 0.0;
+                        final taxable = qty * rate;
+                        final grandTotal = double.tryParse(totalCtrl.text.trim()) ?? (taxable + gst);
+
+                        final invRef = companyRef.collection('tax_invoices').doc();
+                        final batch = db.batch();
+                        final now = FieldValue.serverTimestamp();
+
+                        batch.set(invRef, {
+                          'id': invRef.id,
+                          'companyId': widget.companyId,
+                          'invoiceType': 'DOMESTIC',
+                          'status': 'FINAL',
+                          'invoiceNumber': invNo,
+                          'financialYear': fy,
+                          'invoiceDate': dateCtrl.text.trim(),
+                          'customerName': cust,
+                          'billToName': cust,
+                          'items': [
+                            {
+                              'productName': prodCtrl.text.trim(),
+                              'hsnCode': hsnCtrl.text.trim(),
+                              'quantity': qty,
+                              'unitPrice': rate,
+                              'taxableValue': taxable,
+                              'gstAmount': gst,
+                              'totalAmount': grandTotal,
+                              'trackInventory': !historicalMode,
+                            }
+                          ],
+                          'totals': {'totalTaxable': taxable, 'totalGst': gst, 'grandTotal': grandTotal},
+                          'paymentStatus': 'UNPAID',
+                          'amountReceived': 0.0,
+                          'amountOutstanding': grandTotal,
+                          'inventoryPosted': false,
+                          'isHistoricalImport': historicalMode,
+                          'uploadSource': uploadType,
+                          'isActive': true,
+                          'isDeleted': false,
+                          'createdAt': now,
+                          'createdBy': widget.userUid,
+                        });
+
+                        batch.set(companyRef.collection('invoice_number_locks').doc(lockId), {
+                          'invoiceNumber': invNo,
+                          'financialYear': fy,
+                          'invoiceId': invRef.id,
+                          'createdAt': now,
+                        });
+
+                        batch.set(companyRef.collection('outstanding').doc(invRef.id), {
+                          'invoiceId': invRef.id,
+                          'invoiceNumber': invNo,
+                          'financialYear': fy,
+                          'invoiceType': 'DOMESTIC',
+                          'customerName': cust,
+                          'currency': 'INR',
+                          'totalAmount': grandTotal,
+                          'paidAmount': 0.0,
+                          'outstandingAmount': grandTotal,
+                          'status': 'UNPAID',
+                          'isHistoricalImport': historicalMode,
+                        });
+
+                        await batch.commit();
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Uploaded invoice $invNo ($fy)')));
+                        }
+                      } catch (e) {
+                        setDialogState(() {
+                          saving = false;
+                          validationError = 'Upload failed: $e';
+                        });
+                      }
+                    },
+              child: Text(saving ? 'Saving...' : 'Confirm & Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showCreateOptions(BuildContext context) {
     showModalBottomSheet(
       context: context,
@@ -364,13 +569,29 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
         backgroundColor: zCanvasBg,
         automaticallyImplyLeading: false,
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: zBlue,
-        foregroundColor: Colors.white,
-        elevation: 4,
-        icon: const Icon(Icons.add),
-        label: const Text('New Invoice', style: TextStyle(fontWeight: FontWeight.w800)),
-        onPressed: () => _showCreateOptions(context),
+      floatingActionButton: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FloatingActionButton.extended(
+            heroTag: 'upload_invoice_fab',
+            backgroundColor: Colors.white,
+            foregroundColor: zBlue,
+            elevation: 3,
+            icon: const Icon(Icons.upload_file),
+            label: const Text('Upload Invoice', style: TextStyle(fontWeight: FontWeight.w800)),
+            onPressed: () => _showUploadInvoiceDialog(context),
+          ),
+          const SizedBox(width: 12),
+          FloatingActionButton.extended(
+            heroTag: 'new_invoice_fab',
+            backgroundColor: zBlue,
+            foregroundColor: Colors.white,
+            elevation: 4,
+            icon: const Icon(Icons.add),
+            label: const Text('New Invoice', style: TextStyle(fontWeight: FontWeight.w800)),
+            onPressed: () => _showCreateOptions(context),
+          ),
+        ],
       ),
       body: Column(
         children: [

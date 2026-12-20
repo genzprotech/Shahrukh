@@ -927,7 +927,7 @@ Future<void> _showSelectionDialog<T>({
     },
   );
 
-  search.dispose();
+  Future<void>.delayed(const Duration(milliseconds: 250), search.dispose);
 }
 
 class ComplianceMultiSelector<T> extends StatelessWidget {
