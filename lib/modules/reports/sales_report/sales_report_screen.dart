@@ -4,8 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:intl/intl.dart';
+import 'package:file_picker/file_picker.dart';
 
 import 'sales_report_controller.dart';
+import 'sales_report_details.dart';
+import 'sales_intelligence_screen.dart';
 
 class SalesReportScreen extends StatelessWidget {
   final String companyId;
@@ -16,13 +19,15 @@ class SalesReportScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return ChangeNotifierProvider<SalesReportController>(
       create: (_) => SalesReportController()..loadAll(companyId: companyId),
-      child: const _SalesReportScreenContent(),
+      child: _SalesReportScreenContent(companyId: companyId),
     );
   }
 }
 
 class _SalesReportScreenContent extends StatefulWidget {
-  const _SalesReportScreenContent();
+  const _SalesReportScreenContent({required this.companyId});
+
+  final String companyId;
 
   @override
   State<_SalesReportScreenContent> createState() =>
@@ -37,7 +42,7 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 5, vsync: this);
   }
 
   @override
@@ -69,6 +74,7 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
             ),
             child: TabBar(
               controller: _tabController,
+              isScrollable: true,
               labelColor: const Color(0xFF2563EB),
               unselectedLabelColor: const Color(0xFF64748B),
               indicatorColor: const Color(0xFF2563EB),
@@ -87,6 +93,8 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
                 Tab(text: 'Overview'),
                 Tab(text: 'Invoices'),
                 Tab(text: 'Customers'),
+                Tab(text: 'Products'),
+                Tab(text: 'Intelligence'),
               ],
             ),
           ),
@@ -124,8 +132,17 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
                       controller: _tabController,
                       children: [
                         _OverviewTab(controller: controller),
-                        _InvoicesTab(controller: controller),
+                        SalesInvoiceDetails(
+                          invoices: controller.filteredInvoices,
+                        ),
                         _CustomersTab(controller: controller),
+                        SalesProductAnalysis(
+                          invoices: controller.filteredInvoices,
+                        ),
+                        SalesIntelligenceScreen(
+                          controller: controller,
+                          companyId: widget.companyId,
+                        ),
                       ],
                     ),
                   ),
@@ -164,25 +181,26 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
         children: [
           Padding(
             padding: EdgeInsets.fromLTRB(padding, 16, padding, 16),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 16,
+              runSpacing: 12,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Overview & Analytics',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF475569),
-                        ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Overview & Analytics',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF475569),
                       ),
-                      const SizedBox(height: 4),
-                      _buildActiveFilterSummary(controller),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 4),
+                    _buildActiveFilterSummary(controller),
+                  ],
                 ),
                 Wrap(
                   spacing: 12,
@@ -225,7 +243,8 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
                       ),
                     ),
                     ElevatedButton.icon(
-                      onPressed: () {},
+                      onPressed: () =>
+                          exportSalesInvoices(controller.filteredInvoices),
                       icon: const Icon(Icons.download_rounded, size: 16),
                       label: const Text('Export'),
                       style: ElevatedButton.styleFrom(
@@ -240,6 +259,13 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
                           vertical: 12,
                         ),
                       ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: controller.isLoading
+                          ? null
+                          : () => _importHistoricalSales(context, controller),
+                      icon: const Icon(Icons.upload_file_rounded, size: 16),
+                      label: const Text('Import actual sales'),
                     ),
                   ],
                 ),
@@ -272,6 +298,58 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
         ],
       ),
     );
+  }
+
+  Future<void> _importHistoricalSales(
+    BuildContext context,
+    SalesReportController controller,
+  ) async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['xlsx'],
+        withData: true,
+      );
+      if (result == null) return;
+
+      final file = result.files.single;
+      final bytes = file.bytes;
+      if (bytes == null) {
+        throw StateError('The selected workbook could not be read.');
+      }
+
+      final imported = await controller.importHistoricalSales(
+        companyId: widget.companyId,
+        bytes: bytes,
+        fileName: file.name,
+      );
+      if (!mounted) return;
+
+      final currency = NumberFormat.currency(
+        locale: 'en_IN',
+        symbol: '₹',
+        decimalDigits: 2,
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Imported ${imported.invoiceCount} sales across '
+            '${imported.monthCount} month tabs. '
+            'Sales: ${currency.format(imported.totalSales)}; '
+            'received (recorded): ${currency.format(imported.collectedAmount)}. '
+            '${imported.untrackedPaymentInvoices} rows have no payment data.',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Unable to import historical sales: $error'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    }
   }
 
   Widget _buildActiveFilterSummary(SalesReportController controller) {
@@ -541,9 +619,22 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
           value: controller.selectedStatus,
           hint: 'Status',
           items: InvoiceStatus.values,
-          getName: (status) =>
-              status.name[0].toUpperCase() + status.name.substring(1),
+          getName: (status) => switch (status) {
+            InvoiceStatus.paid => 'Paid',
+            InvoiceStatus.pending => 'Pending',
+            InvoiceStatus.overdue => 'Overdue',
+            InvoiceStatus.notRecorded => 'Not recorded',
+          },
           onChanged: controller.setStatus,
+        ),
+
+        _CompactDropdown<String>(
+          value: controller.selectedMonthKey,
+          hint: 'Month',
+          items: controller.availableMonthKeys,
+          getName: (monthKey) =>
+              DateFormat('MMMM yyyy').format(DateTime.parse('$monthKey-01')),
+          onChanged: controller.setMonthKey,
         ),
 
         _CompactDropdown<InvoiceType>(
@@ -671,7 +762,7 @@ class _OverviewTab extends StatelessWidget {
                     onTap: () => controller.setStatus(null),
                   ),
                   _KpiCard(
-                    title: 'Collected',
+                    title: 'Collected (recorded)',
                     amount: controller.summary.collectedAmount,
                     icon: Icons.account_balance_wallet_rounded,
                     color: const Color(0xFF10B981),
@@ -679,7 +770,7 @@ class _OverviewTab extends StatelessWidget {
                     onTap: () => controller.setStatus(InvoiceStatus.paid),
                   ),
                   _KpiCard(
-                    title: 'Outstanding',
+                    title: 'Outstanding (recorded)',
                     amount: controller.summary.outstandingAmount,
                     icon: Icons.hourglass_empty_rounded,
                     color: const Color(0xFFF59E0B),
@@ -830,7 +921,7 @@ class _OverviewTab extends StatelessWidget {
 
     return _ChartCardContainer(
       title: 'Payment Performance',
-      subtitle: 'Collection efficiency and invoice status overview',
+      subtitle: 'Efficiency uses invoices with recorded payment details',
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
@@ -845,7 +936,9 @@ class _OverviewTab extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        '${eff.toStringAsFixed(1)}%',
+                        controller.summary.paymentTrackedSales == 0
+                            ? '—'
+                            : '${eff.toStringAsFixed(1)}%',
                         style: const TextStyle(
                           fontSize: 24,
                           fontWeight: FontWeight.w800,
@@ -870,15 +963,19 @@ class _OverviewTab extends StatelessWidget {
                     centerSpaceRadius: 58,
                     sections: [
                       PieChartSectionData(
-                        value: total == 0 ? 0.001 : eff,
-                        color: total == 0
+                        value: controller.summary.paymentTrackedSales == 0
+                            ? 0.001
+                            : eff,
+                        color: controller.summary.paymentTrackedSales == 0
                             ? Colors.transparent
                             : const Color(0xFF10B981),
                         title: '',
                         radius: 16,
                       ),
                       PieChartSectionData(
-                        value: total == 0 ? 100 : 100 - eff,
+                        value: controller.summary.paymentTrackedSales == 0
+                            ? 100
+                            : 100 - eff,
                         color: const Color(0xFFF1F5F9),
                         title: '',
                         radius: 16,
@@ -912,6 +1009,12 @@ class _OverviewTab extends StatelessWidget {
             title: 'Overdue',
             count: overdue,
             color: const Color(0xFFEF4444),
+          ),
+          const SizedBox(height: 16),
+          _StatusCountRow(
+            title: 'Payment Not Recorded',
+            count: controller.statusCounts[InvoiceStatus.notRecorded] ?? 0,
+            color: const Color(0xFF94A3B8),
           ),
         ],
       ),
@@ -1120,7 +1223,11 @@ class _OverviewTab extends StatelessWidget {
     for (int i = 0; i < data.length; i++) {
       final item = data[i];
       salesSpots.add(FlSpot(i.toDouble(), item.totalSales));
-      collectionSpots.add(FlSpot(i.toDouble(), item.collectedAmount));
+      collectionSpots.add(
+        item.paymentTrackedSales == 0
+            ? FlSpot.nullSpot
+            : FlSpot(i.toDouble(), item.collectedAmount),
+      );
 
       maxX = i.toDouble();
       if (item.totalSales > maxY) maxY = item.totalSales;
@@ -1131,7 +1238,7 @@ class _OverviewTab extends StatelessWidget {
 
     return _ChartCardContainer(
       title: 'Sales & Collection Trend',
-      subtitle: 'Monthly aggregated performance',
+      subtitle: 'Collections appear only where payment data was recorded',
       child: SizedBox(
         height: 320,
         child: LineChart(
@@ -1359,250 +1466,6 @@ class _StatusCountRow extends StatelessWidget {
   }
 }
 
-class _InvoicesTab extends StatefulWidget {
-  final SalesReportController controller;
-
-  const _InvoicesTab({required this.controller});
-
-  @override
-  State<_InvoicesTab> createState() => _InvoicesTabState();
-}
-
-class _InvoicesTabState extends State<_InvoicesTab> {
-  int? _hoveredIndex;
-
-  @override
-  Widget build(BuildContext context) {
-    if (widget.controller.filteredInvoices.isEmpty) {
-      return const _EmptyState(
-        icon: Icons.receipt_long_outlined,
-        title: 'No invoices found',
-        subtitle: 'There are no invoices matching your current filters.',
-      );
-    }
-
-    final currency = NumberFormat.currency(symbol: '₹', decimalDigits: 2);
-    final dateFmt = DateFormat('dd MMM yyyy');
-
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1200),
-          child: Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: const Color(0xFFE2E8F0)),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.02),
-                  blurRadius: 10,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: DataTable(
-                headingRowColor: WidgetStateProperty.all(
-                  const Color(0xFFF8FAFC),
-                ),
-                dataRowMinHeight: 52,
-                dataRowMaxHeight: 52,
-                headingRowHeight: 48,
-                dividerThickness: 0,
-                showBottomBorder: true,
-                columns: const [
-                  DataColumn(
-                    label: Text(
-                      'Invoice No',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF64748B),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                  DataColumn(
-                    label: Text(
-                      'Date',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF64748B),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                  DataColumn(
-                    label: Text(
-                      'Customer Name',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF64748B),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                  DataColumn(
-                    label: Text(
-                      'Type',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF64748B),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                  DataColumn(
-                    label: Text(
-                      'Total',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF64748B),
-                        fontSize: 12,
-                      ),
-                    ),
-                    numeric: true,
-                  ),
-                  DataColumn(
-                    label: Text(
-                      'Paid',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF64748B),
-                        fontSize: 12,
-                      ),
-                    ),
-                    numeric: true,
-                  ),
-                  DataColumn(
-                    label: Text(
-                      'Balance',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF64748B),
-                        fontSize: 12,
-                      ),
-                    ),
-                    numeric: true,
-                  ),
-                  DataColumn(
-                    label: Text(
-                      'Status',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF64748B),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                ],
-                rows: widget.controller.filteredInvoices.asMap().entries.map((
-                  entry,
-                ) {
-                  int idx = entry.key;
-                  var inv = entry.value;
-                  final status = widget.controller.getInvoiceStatus(inv);
-                  final isHovered = _hoveredIndex == idx;
-
-                  return DataRow(
-                    color: WidgetStateProperty.resolveWith<Color?>((states) {
-                      if (states.contains(WidgetState.hovered) || isHovered) {
-                        return const Color(0xFFF1F5F9);
-                      }
-                      return idx % 2 == 0
-                          ? Colors.white
-                          : const Color(0xFFF8FAFC).withValues(alpha: 0.5);
-                    }),
-                    cells: [
-                      DataCell(
-                        MouseRegion(
-                          onEnter: (_) => setState(() => _hoveredIndex = idx),
-                          onExit: (_) => setState(() => _hoveredIndex = null),
-                          child: Text(
-                            inv.invoiceNo,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF0F172A),
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                      ),
-                      DataCell(
-                        Text(
-                          dateFmt.format(inv.date),
-                          style: const TextStyle(
-                            color: Color(0xFF475569),
-                            fontWeight: FontWeight.w500,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                      DataCell(
-                        Text(
-                          inv.customerName,
-                          style: const TextStyle(
-                            color: Color(0xFF475569),
-                            fontWeight: FontWeight.w500,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                      DataCell(
-                        Text(
-                          inv.type.name.toUpperCase(),
-                          style: const TextStyle(
-                            color: Color(0xFF94A3B8),
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      DataCell(
-                        Text(
-                          currency.format(inv.totalAmount),
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13,
-                            color: Color(0xFF1E293B),
-                          ),
-                        ),
-                      ),
-                      DataCell(
-                        Text(
-                          currency.format(inv.paidAmount),
-                          style: const TextStyle(
-                            color: Color(0xFF059669),
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                      DataCell(
-                        Text(
-                          currency.format(inv.balanceAmount),
-                          style: const TextStyle(
-                            color: Color(0xFFDC2626),
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                      DataCell(_StatusBadge(status: status)),
-                    ],
-                  );
-                }).toList(),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _CustomersTab extends StatefulWidget {
   final SalesReportController controller;
 
@@ -1700,6 +1563,17 @@ class _CustomersTabState extends State<_CustomersTab> {
                     ),
                     numeric: true,
                   ),
+                  DataColumn(
+                    label: Text(
+                      'Payments Missing',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF64748B),
+                        fontSize: 12,
+                      ),
+                    ),
+                    numeric: true,
+                  ),
                 ],
                 rows: widget.controller.customers.asMap().entries.map((entry) {
                   int idx = entry.key;
@@ -1759,6 +1633,7 @@ class _CustomersTabState extends State<_CustomersTab> {
                           ),
                         ),
                       ),
+                      DataCell(Text('${cust.untrackedPaymentInvoices}')),
                     ],
                   );
                 }).toList(),
@@ -2070,53 +1945,6 @@ class _CompactDropdown<T> extends StatelessWidget {
             ),
           ],
           onChanged: onChanged,
-        ),
-      ),
-    );
-  }
-}
-
-class _StatusBadge extends StatelessWidget {
-  final InvoiceStatus status;
-
-  const _StatusBadge({required this.status});
-
-  @override
-  Widget build(BuildContext context) {
-    Color bgColor;
-    Color textColor;
-    String text;
-
-    switch (status) {
-      case InvoiceStatus.paid:
-        bgColor = const Color(0xFFD1FAE5);
-        textColor = const Color(0xFF059669);
-        text = 'PAID';
-        break;
-      case InvoiceStatus.pending:
-        bgColor = const Color(0xFFFEF3C7);
-        textColor = const Color(0xFFD97706);
-        text = 'PENDING';
-        break;
-      case InvoiceStatus.overdue:
-        bgColor = const Color(0xFFFEE2E2);
-        textColor = const Color(0xFFDC2626);
-        text = 'OVERDUE';
-        break;
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: textColor,
-          fontSize: 12,
-          fontWeight: FontWeight.w900,
         ),
       ),
     );
