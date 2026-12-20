@@ -248,14 +248,37 @@ export const processQuotationEmails = onSchedule({schedule: "every 15 minutes", 
         } else if (data.kind === "quotation_reminder") {
           const sentAt = new Date(quotationTimestampMillis(data.initialSentAt) || Date.now());
           const endAt = new Date(quotationTimestampMillis(data.reminderEndAt) || sentAt.getTime() + 30 * 86400000);
-          const next = nextQuotationReminderDate(new Date());
-          if (next <= endAt) {
-            await item.ref.set({scheduledAt: admin.firestore.Timestamp.fromDate(next), status: "pending", reminderCount: admin.firestore.FieldValue.increment(1)}, {merge: true});
+          const currentCount = Number(data.reminderCount || 0) + 1;
+          const maxReminders = Number(data.maxReminders || 4);
+          const intervalDays = Number(data.intervalDays || 7);
+          const next = new Date(Date.now() + intervalDays * 86400000);
+          if (next.getDay() === 0) next.setDate(next.getDate() + 1);
+          if (currentCount < maxReminders && next <= endAt) {
+            await item.ref.set({scheduledAt: admin.firestore.Timestamp.fromDate(next), status: "pending", reminderCount: currentCount}, {merge: true});
             await company.ref.collection("quotations").doc(callableString(data.quotationId)).set({nextReminderAt: admin.firestore.Timestamp.fromDate(next)}, {merge: true});
           } else {
-            await item.ref.set({status: "completed", completedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
-            await company.ref.collection("quotations").doc(callableString(data.quotationId)).set({nextReminderAt: null, remindersStopped: true, reminderStopReason: "period_completed"}, {merge: true});
+            await item.ref.set({status: "completed", reminderCount: currentCount, completedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
+            await company.ref.collection("quotations").doc(callableString(data.quotationId)).set({nextReminderAt: null, remindersStopped: true, reminderStopReason: currentCount >= maxReminders ? "max_reminders_reached" : "period_completed"}, {merge: true});
           }
+        } else if (data.kind === "outstanding_reminder") {
+          const invId = callableString(data.invoiceId);
+          const outSnap = invId ? await company.ref.collection("outstanding").doc(invId).get() : null;
+          const outData = outSnap?.data() || {};
+          const bal = Number(outData.outstandingAmount ?? 0);
+          const st = String(outData.status || "").toUpperCase();
+          if (outSnap && (!outSnap.exists || bal <= 0 || st === "PAID")) {
+            await item.ref.set({status: "completed", stopReason: "paid_in_full", completedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
+          } else {
+            const intervalDays = Math.max(1, Number(data.intervalDays || 2));
+            const next = new Date(Date.now() + intervalDays * 86400000);
+            if (next.getDay() === 0) next.setDate(next.getDate() + 1);
+            await item.ref.set({scheduledAt: admin.firestore.Timestamp.fromDate(next), status: "pending", reminderCount: admin.firestore.FieldValue.increment(1)}, {merge: true});
+          }
+        } else if (data.kind === "proforma_reminder") {
+          const intervalDays = Math.max(1, Number(data.intervalDays || 2));
+          const next = new Date(Date.now() + intervalDays * 86400000);
+          if (next.getDay() === 0) next.setDate(next.getDate() + 1);
+          await item.ref.set({scheduledAt: admin.firestore.Timestamp.fromDate(next), status: "pending", reminderCount: admin.firestore.FieldValue.increment(1)}, {merge: true});
         }
       } catch (error) {
         await item.ref.set({status: "failed", error: String(error)}, {merge: true});

@@ -1,0 +1,222 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
+
+class ReminderManagementScreen extends StatefulWidget {
+  final String companyId;
+
+  const ReminderManagementScreen({super.key, required this.companyId});
+
+  @override
+  State<ReminderManagementScreen> createState() => _ReminderManagementScreenState();
+}
+
+class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
+  String _filter = 'all'; // all, pending, sent, failed, paused, completed
+
+  Future<void> _updateStatus(String docId, String status) async {
+    await FirebaseFirestore.instance
+        .collection('companies')
+        .doc(widget.companyId)
+        .collection('email_queue')
+        .doc(docId)
+        .set({
+      'status': status,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+  }
+
+  Future<void> _reschedule(BuildContext context, String docId) async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime.now().add(const Duration(days: 1)),
+      firstDate: DateTime.now(),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
+    );
+    if (picked == null) return;
+    await FirebaseFirestore.instance
+        .collection('companies')
+        .doc(widget.companyId)
+        .collection('email_queue')
+        .doc(docId)
+        .set({
+      'scheduledAt': Timestamp.fromDate(picked),
+      'status': 'pending',
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+  }
+
+  void _openScheduleDialog({required String kind}) {
+    final toCtrl = TextEditingController();
+    final refCtrl = TextEditingController();
+    final subjectCtrl = TextEditingController(
+      text: kind == 'outstanding_reminder' ? 'Payment Reminder: Outstanding Invoice' : 'Payment Reminder: Proforma Invoice',
+    );
+    int intervalDays = kind == 'proforma_reminder' ? 2 : 7;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(kind == 'outstanding_reminder' ? 'Schedule Outstanding Reminder' : 'Schedule Proforma Reminder'),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: toCtrl, decoration: const InputDecoration(labelText: 'Recipient Email *')),
+                const SizedBox(height: 8),
+                TextField(controller: refCtrl, decoration: const InputDecoration(labelText: 'Invoice / Proforma No.')),
+                const SizedBox(height: 8),
+                TextField(controller: subjectCtrl, decoration: const InputDecoration(labelText: 'Subject')),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<int>(
+                  value: intervalDays,
+                  decoration: const InputDecoration(labelText: 'Reminder Interval'),
+                  items: const [
+                    DropdownMenuItem(value: 1, child: Text('Daily (1 day)')),
+                    DropdownMenuItem(value: 2, child: Text('Alternate-day (2 days)')),
+                    DropdownMenuItem(value: 3, child: Text('Every 3 days')),
+                    DropdownMenuItem(value: 7, child: Text('Weekly (7 days)')),
+                  ],
+                  onChanged: (v) => setDialogState(() => intervalDays = v ?? 2),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: () async {
+                if (toCtrl.text.trim().isEmpty) return;
+                final next = DateTime.now().add(Duration(days: intervalDays));
+                await FirebaseFirestore.instance
+                    .collection('companies')
+                    .doc(widget.companyId)
+                    .collection('email_queue')
+                    .add({
+                  'companyId': widget.companyId,
+                  'kind': kind,
+                  'toEmail': toCtrl.text.trim(),
+                  'invoiceNumber': refCtrl.text.trim(),
+                  'subject': subjectCtrl.text.trim(),
+                  'body': 'Dear Customer,\n\nThis is a gentle reminder regarding ${refCtrl.text.trim()}.\n\nRegards,\nMEMCO',
+                  'intervalDays': intervalDays,
+                  'scheduledAt': Timestamp.fromDate(next),
+                  'status': 'pending',
+                  'reminderCount': 0,
+                  'createdAt': FieldValue.serverTimestamp(),
+                });
+                if (ctx.mounted) Navigator.of(ctx).pop();
+              },
+              child: const Text('Schedule'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Reminder Management'),
+        actions: [
+          TextButton.icon(
+            onPressed: () => _openScheduleDialog(kind: 'outstanding_reminder'),
+            icon: const Icon(Icons.add_alarm),
+            label: const Text('Outstanding'),
+          ),
+          TextButton.icon(
+            onPressed: () => _openScheduleDialog(kind: 'proforma_reminder'),
+            icon: const Icon(Icons.receipt_long),
+            label: const Text('Proforma'),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Wrap(
+              spacing: 8,
+              children: ['all', 'pending', 'sent', 'failed', 'paused', 'completed']
+                  .map((s) => ChoiceChip(
+                        label: Text(s.toUpperCase()),
+                        selected: _filter == s,
+                        onSelected: (_) => setState(() => _filter = s),
+                      ))
+                  .toList(),
+            ),
+          ),
+          Expanded(
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: FirebaseFirestore.instance
+                  .collection('companies')
+                  .doc(widget.companyId)
+                  .collection('email_queue')
+                  .orderBy('createdAt', descending: true)
+                  .limit(200)
+                  .snapshots(),
+              builder: (context, snap) {
+                if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+                final docs = snap.data!.docs.where((d) {
+                  if (_filter == 'all') return true;
+                  return (d.data()['status'] ?? 'pending').toString() == _filter;
+                }).toList();
+                if (docs.isEmpty) return const Center(child: Text('No reminders found.'));
+                return ListView.separated(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: docs.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (context, idx) {
+                    final doc = docs[idx];
+                    final d = doc.data();
+                    final status = (d['status'] ?? 'pending').toString();
+                    final kind = (d['kind'] ?? '').toString();
+                    final to = (d['toEmail'] ?? '').toString();
+                    final count = d['reminderCount'] ?? 0;
+                    return Card(
+                      child: ListTile(
+                        title: Text('$kind • $to'),
+                        subtitle: Text('Status: $status | Sent: $count | Subject: ${d['subject'] ?? ''}'),
+                        trailing: Wrap(
+                          spacing: 4,
+                          children: [
+                            if (status == 'pending')
+                              IconButton(
+                                tooltip: 'Pause',
+                                icon: const Icon(Icons.pause_circle_outline),
+                                onPressed: () => _updateStatus(doc.id, 'paused'),
+                              ),
+                            if (status == 'paused')
+                              IconButton(
+                                tooltip: 'Resume',
+                                icon: const Icon(Icons.play_circle_outline),
+                                onPressed: () => _updateStatus(doc.id, 'pending'),
+                              ),
+                            IconButton(
+                              tooltip: 'Reschedule',
+                              icon: const Icon(Icons.calendar_today, size: 18),
+                              onPressed: () => _reschedule(context, doc.id),
+                            ),
+                            if (status != 'completed' && status != 'cancelled')
+                              IconButton(
+                                tooltip: 'Cancel',
+                                icon: const Icon(Icons.cancel_outlined, color: Colors.red),
+                                onPressed: () => _updateStatus(doc.id, 'cancelled'),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
