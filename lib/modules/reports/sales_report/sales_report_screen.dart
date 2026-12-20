@@ -5,12 +5,13 @@ import 'package:provider/provider.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:intl/intl.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:excel/excel.dart' as xl;
+import 'package:firebase_auth/firebase_auth.dart';
 
+import 'excel_bulk_import_service.dart';
 import 'sales_report_controller.dart';
 import 'sales_report_details.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'excel_bulk_import_service.dart';
 import 'sales_intelligence_screen.dart';
 import 'yearly_comparison_screen.dart';
 
@@ -64,7 +65,13 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
     if (picked == null || picked.files.isEmpty || picked.files.first.bytes == null) return;
 
     final file = picked.files.first;
-    final wb = ExcelBulkImportService.decodeWorkbook(file.bytes!);
+    final xl.Excel wb;
+    try {
+      wb = ExcelBulkImportService.decodeWorkbook(file.bytes!);
+    } catch (error) {
+      _showImportError('Unable to read the workbook: $error');
+      return;
+    }
     final sheets = wb.tables.keys.toList();
     if (sheets.isEmpty || !mounted) return;
 
@@ -129,17 +136,22 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
                     : () async {
                         setDialogState(() => importing = true);
                         final uid = FirebaseAuth.instance.currentUser?.uid ?? 'excel_import';
-                        final res = await ExcelBulkImportService.commitImport(
-                          companyId: widget.companyId,
-                          userUid: uid,
-                          rows: previewRows,
-                          fileName: file.name,
-                        );
-                        if (ctx.mounted) Navigator.of(ctx).pop();
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Imported ${res['imported']} invoices (${res['skippedDuplicates']} duplicates skipped)')),
+                        try {
+                          final res = await ExcelBulkImportService.commitImport(
+                            companyId: widget.companyId,
+                            userUid: uid,
+                            rows: previewRows,
+                            fileName: file.name,
                           );
+                          if (ctx.mounted) Navigator.of(ctx).pop();
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Imported ${res['imported']} invoices (${res['skippedDuplicates']} duplicates skipped)')),
+                            );
+                          }
+                        } catch (error) {
+                          if (ctx.mounted) setDialogState(() => importing = false);
+                          _showImportError('Unable to import invoices: $error');
                         }
                       },
                 child: Text(importing ? 'Importing...' : 'Confirm Import'),
@@ -148,6 +160,13 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
           );
         },
       ),
+    );
+  }
+
+  void _showImportError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: Colors.red.shade700),
     );
   }
 
@@ -239,41 +258,7 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
           ),
         ),
       ),
-      body: Column(
-        children: [
-          Container(
-            width: double.infinity,
-            color: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ElevatedButton.icon(
-                  onPressed: _openExcelUploadDialog,
-                  icon: const Icon(Icons.upload_file, size: 16),
-                  label: const Text('Upload Excel'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: ExcelBulkImportService.downloadTemplate,
-                  icon: const Icon(Icons.description_outlined, size: 16),
-                  label: const Text('Download Excel Template'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: _showImportHistoryDialog,
-                  icon: const Icon(Icons.history, size: 16),
-                  label: const Text('Import History'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: ExcelBulkImportService.downloadTemplate,
-                  icon: const Icon(Icons.download, size: 16),
-                  label: const Text('Export Excel'),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: Consumer<SalesReportController>(
+      body: Consumer<SalesReportController>(
         builder: (context, controller, child) {
           if (controller.isLoading) {
             return const Center(
@@ -327,9 +312,6 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
             ),
           );
         },
-      ),
-          ),
-        ],
       ),
     );
   }
@@ -445,6 +427,21 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
                           : () => _importHistoricalSales(context, controller),
                       icon: const Icon(Icons.upload_file_rounded, size: 16),
                       label: const Text('Import actual sales'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _openExcelUploadDialog,
+                      icon: const Icon(Icons.post_add_rounded, size: 16),
+                      label: const Text('Bulk import invoices'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: ExcelBulkImportService.downloadTemplate,
+                      icon: const Icon(Icons.description_outlined, size: 16),
+                      label: const Text('Download template'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _showImportHistoryDialog,
+                      icon: const Icon(Icons.history_rounded, size: 16),
+                      label: const Text('Import history'),
                     ),
                   ],
                 ),

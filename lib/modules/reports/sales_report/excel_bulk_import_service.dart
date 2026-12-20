@@ -1,10 +1,10 @@
-// ignore_for_file: avoid_web_libraries_in_flutter
-
-import 'dart:convert';
-import 'dart:html' as html;
 import 'dart:typed_data';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:excel/excel.dart' as xl;
+import 'package:file_picker/file_picker.dart';
+
+import 'sales_report_service.dart';
 
 class ExcelInvoiceRow {
   final String sheetName;
@@ -93,21 +93,32 @@ class ExcelBulkImportService {
     'Salesperson',
   ];
 
-  static void downloadTemplate() {
-    final csv = '${templateColumns.join(',')}\n';
-    final bytes = utf8.encode(csv);
-    final blob = html.Blob([bytes], 'text/csv');
-    final url = html.Url.createObjectUrlFromBlob(blob);
-    html.AnchorElement(href: url)
-      ..setAttribute('download', 'sales_import_23_column_template.csv')
-      ..click();
-    html.Url.revokeObjectUrl(url);
+  static Future<void> downloadTemplate() async {
+    final workbook = xl.Excel.createExcel();
+    final sheet = workbook['Sales import'];
+    final defaultSheet = workbook.getDefaultSheet();
+    if (defaultSheet != null && defaultSheet != 'Sales import') {
+      workbook.delete(defaultSheet);
+    }
+    sheet.appendRow(templateColumns.map(xl.TextCellValue.new).toList());
+    final bytes = workbook.encode();
+    if (bytes == null) return;
+    await FilePicker.platform.saveFile(
+      fileName: 'sales-import-template.xlsx',
+      type: FileType.custom,
+      allowedExtensions: ['xlsx'],
+      bytes: Uint8List.fromList(bytes),
+    );
   }
 
-  static xl.Excel decodeWorkbook(Uint8List bytes) => xl.Excel.decodeBytes(bytes);
+  static xl.Excel decodeWorkbook(Uint8List bytes) => xl.Excel.decodeBytes(
+    SalesReportService.normalizeWorkbookForImport(bytes),
+  );
 
-  static String _normHeader(dynamic v) =>
-      (v?.toString() ?? '').trim().toUpperCase().replaceAll(RegExp(r'\s+'), ' ');
+  static String _normHeader(dynamic v) => (v?.toString() ?? '')
+      .trim()
+      .toUpperCase()
+      .replaceAll(RegExp(r'\s+'), ' ');
 
   static DateTime? _parseDate(dynamic v) {
     if (v == null) return null;
@@ -120,7 +131,9 @@ class ExcelBulkImportService {
     if (typo != null) {
       s = '${typo.group(1)}.${typo.group(2)}.20${typo.group(3)}';
     }
-    final dot = RegExp(r'^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$').firstMatch(s);
+    final dot = RegExp(
+      r'^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$',
+    ).firstMatch(s);
     if (dot != null) {
       final d = int.parse(dot.group(1)!);
       final m = int.parse(dot.group(2)!);
@@ -147,8 +160,9 @@ class ExcelBulkImportService {
     return v.toString().trim();
   }
 
-  static String _getFy(DateTime d) =>
-      d.month >= 4 ? '${d.year}-${(d.year + 1).toString().substring(2)}' : '${d.year - 1}-${d.year.toString().substring(2)}';
+  static String _getFy(DateTime d) => d.month >= 4
+      ? '${d.year}-${(d.year + 1).toString().substring(2)}'
+      : '${d.year - 1}-${d.year.toString().substring(2)}';
 
   static List<ExcelInvoiceRow> parseSheet(xl.Excel workbook, String sheetName) {
     final sheet = workbook.tables[sheetName];
@@ -212,6 +226,8 @@ class ExcelBulkImportService {
       final invNo = _cellStr(getCell('inv_no'));
       final moBy = _cellStr(getCell('mo_by'));
       if (invNo.isEmpty || moBy.toUpperCase() == 'TOTAL') continue;
+      final customerName = _cellStr(getCell('customer'));
+      if (SalesReportService.isCancelled(customerName)) continue;
 
       final dt = _parseDate(getCell('date')?.value);
       if (dt == null) continue;
@@ -237,35 +253,39 @@ class ExcelBulkImportService {
       final poDt = _parseDate(getCell('po_date')?.value);
       final recDt = _parseDate(getCell('rec_date')?.value);
 
-      results.add(ExcelInvoiceRow(
-        sheetName: sheetName,
-        rowIndex: rIdx + 1,
-        invoiceNumber: invNo,
-        financialYear: _getFy(dt),
-        invoiceDate: dt.toIso8601String().split('T').first,
-        customerName: _cellStr(getCell('customer')),
-        location: _cellStr(getCell('location')),
-        state: _cellStr(getCell('state')),
-        poNumber: _cellStr(getCell('po_no')),
-        poDate: poDt != null ? poDt.toIso8601String().split('T').first : '',
-        productDescription: _cellStr(getCell('product')),
-        machineSerialNo: _cellStr(getCell('serial_no')),
-        moBy: moBy,
-        qtyRaw: _cellStr(getCell('qty')),
-        unitRate: _parseNum(getCell('rate')?.value),
-        basicValue: _parseNum(getCell('basic')?.value),
-        gstValue: _parseNum(getCell('gst')?.value),
-        totalValue: total,
-        recAmount: rec,
-        balAmount: bal,
-        recDate: recDt != null ? recDt.toIso8601String().split('T').first : '',
-        paymentStatus: payStatus,
-        hasMissingPaymentInfo: hasMissingPay,
-        contactPerson: _cellStr(getCell('contact')),
-        mobile: _cellStr(getCell('mobile')),
-        email: _cellStr(getCell('email')),
-        salesperson: _cellStr(getCell('salesperson')),
-      ));
+      results.add(
+        ExcelInvoiceRow(
+          sheetName: sheetName,
+          rowIndex: rIdx + 1,
+          invoiceNumber: invNo,
+          financialYear: _getFy(dt),
+          invoiceDate: dt.toIso8601String().split('T').first,
+          customerName: customerName,
+          location: _cellStr(getCell('location')),
+          state: _cellStr(getCell('state')),
+          poNumber: _cellStr(getCell('po_no')),
+          poDate: poDt != null ? poDt.toIso8601String().split('T').first : '',
+          productDescription: _cellStr(getCell('product')),
+          machineSerialNo: _cellStr(getCell('serial_no')),
+          moBy: moBy,
+          qtyRaw: _cellStr(getCell('qty')),
+          unitRate: _parseNum(getCell('rate')?.value),
+          basicValue: _parseNum(getCell('basic')?.value),
+          gstValue: _parseNum(getCell('gst')?.value),
+          totalValue: total,
+          recAmount: rec,
+          balAmount: bal,
+          recDate: recDt != null
+              ? recDt.toIso8601String().split('T').first
+              : '',
+          paymentStatus: payStatus,
+          hasMissingPaymentInfo: hasMissingPay,
+          contactPerson: _cellStr(getCell('contact')),
+          mobile: _cellStr(getCell('mobile')),
+          email: _cellStr(getCell('email')),
+          salesperson: _cellStr(getCell('salesperson')),
+        ),
+      );
     }
     return results;
   }
@@ -282,7 +302,10 @@ class ExcelBulkImportService {
     final custSnap = await companyRef.collection('customers').get();
     final custMap = <String, String>{};
     for (final d in custSnap.docs) {
-      final name = (d.data()['name'] ?? d.data()['customerName'] ?? '').toString().trim().toLowerCase();
+      final name = (d.data()['name'] ?? d.data()['customerName'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
       if (name.isNotEmpty) custMap[name] = d.id;
     }
 
@@ -293,14 +316,16 @@ class ExcelBulkImportService {
     int skippedDuplicates = 0;
     int paymentsCreated = 0;
 
-    const batchSize = 100;
+    // Up to 6 writes per row; keep each batch under Firestore's 500-write limit.
+    const batchSize = 80;
     for (var i = 0; i < rows.length; i += batchSize) {
-      final chunk = rows.slice(i, (i + batchSize).clamp(0, rows.length));
+      final chunk = rows.sublist(i, (i + batchSize).clamp(0, rows.length));
       final batch = db.batch();
       final now = FieldValue.serverTimestamp();
 
       for (final r in chunk) {
-        final lockId = '${r.financialYear}_${r.invoiceNumber.replaceAll('/', '_')}';
+        final lockId =
+            '${r.financialYear}_${r.invoiceNumber.replaceAll('/', '_')}';
         if (existingLocks.contains(lockId)) {
           skippedDuplicates++;
           continue;
@@ -328,7 +353,8 @@ class ExcelBulkImportService {
         final basic = r.basicValue ?? r.totalValue;
         final gst = r.gstValue ?? 0.0;
         final rec = r.recAmount ?? 0.0;
-        final bal = r.balAmount ?? (r.totalValue - rec).clamp(0.0, double.infinity);
+        final bal =
+            r.balAmount ?? (r.totalValue - rec).clamp(0.0, double.infinity);
 
         batch.set(invRef, {
           'id': invRef.id,
@@ -354,16 +380,20 @@ class ExcelBulkImportService {
             {
               'productName': r.productDescription,
               'machineSerialNo': r.machineSerialNo,
-              'quantity': 1,
+              'quantity': _parseNum(r.qtyRaw) ?? 1,
               'qtyRaw': r.qtyRaw,
               'unitPrice': r.unitRate ?? basic,
               'taxableValue': basic,
               'gstAmount': gst,
               'totalAmount': r.totalValue,
               'trackInventory': false,
-            }
+            },
           ],
-          'totals': {'totalTaxable': basic, 'totalGst': gst, 'grandTotal': r.totalValue},
+          'totals': {
+            'totalTaxable': basic,
+            'totalGst': gst,
+            'grandTotal': r.totalValue,
+          },
           'paymentStatus': r.paymentStatus,
           'hasMissingPaymentInfo': r.hasMissingPaymentInfo,
           'amountReceived': rec,
@@ -383,7 +413,33 @@ class ExcelBulkImportService {
           'invoiceNumber': r.invoiceNumber,
           'financialYear': r.financialYear,
           'invoiceId': invRef.id,
+          'isHistoricalImport': true,
+          'isActive': true,
+          'isDeleted': false,
           'createdAt': now,
+          'createdBy': userUid,
+        });
+
+        batch.set(companyRef.collection('outstanding_ledger').doc(invRef.id), {
+          'invoiceId': invRef.id,
+          'customerId': custId ?? '',
+          'customerName': r.customerName,
+          'invoiceNumber': r.invoiceNumber,
+          'financialYear': r.financialYear,
+          'invoiceDate': r.invoiceDate,
+          'invoiceType': 'DOMESTIC',
+          'currency': 'INR',
+          'exchangeRate': 1.0,
+          'totalAmount': r.totalValue,
+          'amountReceived': rec,
+          'amountOutstanding': bal,
+          'baseTotalAmount': r.totalValue,
+          'baseAmountReceived': rec,
+          'baseAmountOutstanding': bal,
+          'status': r.paymentStatus,
+          'isHistoricalImport': true,
+          'createdAt': now,
+          'createdBy': userUid,
         });
 
         batch.set(companyRef.collection('outstanding').doc(invRef.id), {
@@ -403,22 +459,25 @@ class ExcelBulkImportService {
         });
 
         if (rec > 0) {
-          batch.set(companyRef.collection('payments').doc('hist_pay_${invRef.id}'), {
-            'companyId': companyId,
-            'customerId': custId ?? '',
-            'customerName': r.customerName,
-            'receiptNumber': 'HIST-${r.financialYear}-${r.invoiceNumber}',
-            'totalAmount': rec,
-            'allocatedAmount': rec,
-            'currency': 'INR',
-            'exchangeRate': 1.0,
-            'amountInr': rec,
-            'paymentMode': 'Excel Import',
-            'invoiceId': invRef.id,
-            'invoiceNumber': r.invoiceNumber,
-            'isHistoricalImport': true,
-            'createdAt': now,
-          });
+          batch.set(
+            companyRef.collection('payments').doc('hist_pay_${invRef.id}'),
+            {
+              'companyId': companyId,
+              'customerId': custId ?? '',
+              'customerName': r.customerName,
+              'receiptNumber': 'HIST-${r.financialYear}-${r.invoiceNumber}',
+              'totalAmount': rec,
+              'allocatedAmount': rec,
+              'currency': 'INR',
+              'exchangeRate': 1.0,
+              'amountInr': rec,
+              'paymentMode': 'Excel Import',
+              'invoiceId': invRef.id,
+              'invoiceNumber': r.invoiceNumber,
+              'isHistoricalImport': true,
+              'createdAt': now,
+            },
+          );
           paymentsCreated++;
         }
         imported++;
@@ -441,8 +500,4 @@ class ExcelBulkImportService {
       'paymentsCreated': paymentsCreated,
     };
   }
-}
-
-extension _ListSlice<T> on List<T> {
-  List<T> slice(int start, int end) => sublist(start, end);
 }
