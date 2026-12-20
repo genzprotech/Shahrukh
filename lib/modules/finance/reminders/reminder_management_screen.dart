@@ -1,3 +1,4 @@
+import 'dart:html' as html;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
@@ -277,6 +278,16 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                                 icon: const Icon(Icons.play_circle_outline),
                                 onPressed: () => _updateStatus(doc.id, 'pending'),
                               ),
+                            IconButton(
+                              tooltip: 'Send WhatsApp',
+                              icon: const Icon(Icons.chat_outlined, color: Colors.green, size: 18),
+                              onPressed: () {
+                                final msg = Uri.encodeComponent('${d['subject'] ?? ''}\n\n${d['body'] ?? ''}');
+                                final phone = (d['mobile'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
+                                final url = phone.isNotEmpty ? 'https://wa.me/$phone?text=$msg' : 'https://wa.me/?text=$msg';
+                                html.window.open(url, '_blank');
+                              },
+                            ),
                             IconButton(
                               tooltip: 'Reschedule',
                               icon: const Icon(Icons.calendar_today, size: 18),
