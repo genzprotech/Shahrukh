@@ -32,6 +32,7 @@ import 'package:QUIK/modules/finance/proforma_invoice/proforma_list_screen.dart'
 // Payments & Outstanding Sub-Modules
 import 'package:QUIK/modules/finance/payments_received/screens/payments_list_screen.dart';
 import 'package:QUIK/modules/finance/outstanding/screens/outstanding_screen.dart';
+import 'package:QUIK/modules/finance/reminders/reminder_management_screen.dart';
 import 'package:QUIK/modules/finance/tds_tcs_master/screens/tds_tcs_section_master_screen.dart';
 
 // Reports
@@ -105,6 +106,7 @@ enum ShellPage {
   financeExportInvoiceCreate,
   financePaymentsReceived,
   financeOutstanding,
+  financeReminders,
   financeExpenses,
   financeTdsTcsSectionMaster,
 
@@ -190,6 +192,8 @@ extension ShellPageX on ShellPage {
         return 'Payments Received';
       case ShellPage.financeOutstanding:
         return 'Outstanding';
+      case ShellPage.financeReminders:
+        return 'Reminder Management';
       case ShellPage.financeExpenses:
         return 'Expense Entries';
       case ShellPage.financeTdsTcsSectionMaster:
@@ -283,6 +287,8 @@ extension ShellPageX on ShellPage {
         return Icons.payments_outlined;
       case ShellPage.financeOutstanding:
         return Icons.account_balance_wallet_outlined;
+      case ShellPage.financeReminders:
+        return Icons.notifications_active_outlined;
       case ShellPage.financeExpenses:
         return Icons.receipt_outlined;
       case ShellPage.financeTdsTcsSectionMaster:
@@ -638,6 +644,7 @@ class _ZohoShellState extends State<ZohoShell> {
       case ShellPage.financePaymentsReceived:
         return _hasPermission('finance', 'paymentReceived');
       case ShellPage.financeOutstanding:
+      case ShellPage.financeReminders:
         return _hasPermission('finance', 'outstanding');
       case ShellPage.financeExpenses:
         return _hasPermission('finance', 'expenseEntries');
@@ -741,6 +748,7 @@ class _ZohoShellState extends State<ZohoShell> {
           ShellPage.financeTaxInvoice,
           ShellPage.financePaymentsReceived,
           ShellPage.financeOutstanding,
+          ShellPage.financeReminders,
           ShellPage.financeExpenses,
           ShellPage.financeTdsTcsSectionMaster,
         ],
@@ -1880,6 +1888,14 @@ class _ZohoShellState extends State<ZohoShell> {
           child: OutstandingScreen(
             companyId: widget.companyId,
             userUid: widget.userUid,
+          ),
+        );
+
+      case ShellPage.financeReminders:
+        return Padding(
+          padding: const EdgeInsets.all(ShellLayout.pagePadding),
+          child: ReminderManagementScreen(
+            companyId: widget.companyId,
           ),
         );
 
