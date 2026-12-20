@@ -345,7 +345,7 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
         final data = doc.data()!;
         setState(() {
           _sellerName = data['companyName'] ?? '';
-          _sellerState = (data['state'] ?? (widget.companyId == 'memco-demo' ? 'Maharashtra' : '')).toString();
+          _sellerState = (data['state'] ?? 'Maharashtra').toString();
           _sellerGstin = (data['gst'] ?? data['gstNo'] ?? data['gstin'] ?? '').toString();
           _bankNameCtrl.text = data['bankName'] ?? '';
           _bankAccNoCtrl.text = data['accountNumber'] ?? '';

@@ -48,7 +48,9 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
 
   void _showUploadInvoiceDialog(BuildContext context) {
     final invNoCtrl = TextEditingController();
-    final fyCtrl = TextEditingController(text: '2026-27');
+    final now = DateTime.now();
+    final fyStart = now.month >= 4 ? now.year : now.year - 1;
+    final fyCtrl = TextEditingController(text: '$fyStart-${(fyStart + 1).toString().substring(2)}');
     final dateCtrl = TextEditingController(text: DateTime.now().toIso8601String().split('T').first);
     final custCtrl = TextEditingController();
     final prodCtrl = TextEditingController();
@@ -214,7 +216,32 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           'invoiceNumber': invNo,
                           'financialYear': fy,
                           'invoiceId': invRef.id,
+                          'isHistoricalImport': historicalMode,
+                          'isActive': true,
+                          'isDeleted': false,
                           'createdAt': now,
+                          'createdBy': widget.userUid,
+                        });
+
+                        batch.set(companyRef.collection('outstanding_ledger').doc(invRef.id), {
+                          'invoiceId': invRef.id,
+                          'customerName': cust,
+                          'invoiceNumber': invNo,
+                          'financialYear': fy,
+                          'invoiceDate': dateCtrl.text.trim(),
+                          'invoiceType': 'DOMESTIC',
+                          'currency': 'INR',
+                          'exchangeRate': 1.0,
+                          'totalAmount': grandTotal,
+                          'amountReceived': 0.0,
+                          'amountOutstanding': grandTotal,
+                          'baseTotalAmount': grandTotal,
+                          'baseAmountReceived': 0.0,
+                          'baseAmountOutstanding': grandTotal,
+                          'status': 'UNPAID',
+                          'isHistoricalImport': historicalMode,
+                          'createdAt': now,
+                          'createdBy': widget.userUid,
                         });
 
                         batch.set(companyRef.collection('outstanding').doc(invRef.id), {
@@ -1021,14 +1048,17 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
           ),
         ),
         actions: [
-          TextButton.icon(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              _showEditTaxInvoiceDialog(context, docId, data);
-            },
-            icon: const Icon(Icons.edit, size: 18),
-            label: const Text('Edit Invoice'),
-          ),
+          // Only historical/uploaded invoices are edited here; regular tax
+          // invoices keep their full GST breakup and are not rewritten.
+          if (data['isHistoricalImport'] == true)
+            TextButton.icon(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _showEditTaxInvoiceDialog(context, docId, data);
+              },
+              icon: const Icon(Icons.edit, size: 18),
+              label: const Text('Edit Invoice'),
+            ),
           TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Close')),
         ],
       ),
@@ -1198,11 +1228,9 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           'billToMobile': mobileCtrl.text.trim(),
                           'billToEmail': emailCtrl.text.trim(),
                           'items': updatedItems,
-                          'totals': {
-                            'totalTaxable': totalTaxable,
-                            'totalGst': totalGst,
-                            'grandTotal': grandTotal,
-                          },
+                          'totals.totalTaxable': totalTaxable,
+                          'totals.totalGst': totalGst,
+                          'totals.grandTotal': grandTotal,
                           'amountOutstanding': newBal,
                           'recordedBalance': newBal,
                           'hasMissingPaymentInfo': hasMissingPay,
@@ -1210,7 +1238,7 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           'updatedBy': widget.userUid,
                         });
 
-                        batch.update(companyRef.collection('outstanding_ledger').doc(docId), {
+                        batch.set(companyRef.collection('outstanding_ledger').doc(docId), {
                           'customerName': custCtrl.text.trim(),
                           'invoiceDate': dateCtrl.text.trim(),
                           'totalAmount': grandTotal,
@@ -1219,7 +1247,17 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           'baseAmountOutstanding': newBal,
                           'hasMissingPaymentInfo': hasMissingPay,
                           'updatedAt': FieldValue.serverTimestamp(),
-                        });
+                        }, SetOptions(merge: true));
+
+                        batch.set(companyRef.collection('outstanding').doc(docId), {
+                          'invoiceId': docId,
+                          'invoiceNumber': invNo,
+                          'financialYear': fy,
+                          'customerName': custCtrl.text.trim(),
+                          'totalAmount': grandTotal,
+                          'outstandingAmount': newBal,
+                          'hasMissingPaymentInfo': hasMissingPay,
+                        }, SetOptions(merge: true));
 
                         // Sync with sales_report_historical if matching record exists
                         final srcSheet = (data['sourceSheet'] ?? '').toString();

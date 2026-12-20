@@ -412,21 +412,30 @@ class QuotationPdfGenerator {
     return str == 'null' ? '' : str;
   }
 
+  // Set from the quotation at the start of buildPdf.
   static String _currencySymbol = 'Rs. ';
-  static String _currency(double value, {String? symbol}) {
+  static String _currencyCode = 'INR';
+
+  static String _currency(double value) {
     final format = NumberFormat.currency(
       locale: 'en_IN',
-      symbol: symbol ?? _currencySymbol,
+      symbol: _currencySymbol,
       decimalDigits: 2,
     );
     return format.format(value);
   }
 
   static String _amountInWords(double amount) {
-    if (amount == 0) return 'Zero Rupees Only';
-
     final int integerPart = amount.floor();
     final int fractionalPart = ((amount - integerPart) * 100).round();
+
+    if (_currencyCode != 'INR') {
+      final words = _convertNumberToWords(integerPart);
+      final cents = fractionalPart > 0 ? ' and $fractionalPart/100' : '';
+      return '$_currencyCode $words$cents Only';
+    }
+
+    if (amount == 0) return 'Zero Rupees Only';
 
     String result = '${_convertNumberToWords(integerPart)} Rupees';
     if (fractionalPart > 0) {
@@ -1254,11 +1263,14 @@ class QuotationPdfGenerator {
                   bold: true,
                   topBorder: true,
                 ),
-                if (!isInterState) ...[
-                  totalRow('CGST', _currency(cgst)),
-                  totalRow('SGST', _currency(sgst)),
-                ] else ...[
-                  totalRow('IGST', _currency(igst)),
+                // Export quotations carry no GST.
+                if (quotation['isExport'] != true) ...[
+                  if (!isInterState) ...[
+                    totalRow('CGST', _currency(cgst)),
+                    totalRow('SGST', _currency(sgst)),
+                  ] else ...[
+                    totalRow('IGST', _currency(igst)),
+                  ],
                 ],
                 if (roundOff != 0) totalRow('Round Off', _currency(roundOff)),
                 totalRow(
@@ -1460,6 +1472,10 @@ class QuotationPdfGenerator {
 
     final isInterState = quotation['isInterState'] as bool? ?? false;
     final roundOff = _toDouble(quotation['roundOff']);
+    final currencySymbol = _safeString(quotation['currencySymbol']);
+    _currencySymbol = currencySymbol.isNotEmpty ? currencySymbol : 'Rs. ';
+    final currencyCode = _safeString(quotation['currency']);
+    _currencyCode = currencyCode.isNotEmpty ? currencyCode : 'INR';
 
     final documentType = _safeString(quotation['documentType']);
     final isSO = _isSalesOrder(documentType);

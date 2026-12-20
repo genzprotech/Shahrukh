@@ -197,12 +197,7 @@ class _ProformaScreenState extends State<ProformaScreen> {
   String get _placeOfSupply => _placeOfSupplyController.text.trim().isNotEmpty
       ? _placeOfSupplyController.text.trim()
       : _billingState;
-  String get _supplierState => registeredGstState(
-    _companyGst,
-    _companyState.isNotEmpty
-        ? _companyState
-        : (widget.companyId == 'memco-demo' ? 'Maharashtra' : ''),
-  );
+  String get _supplierState => registeredGstState(_companyGst, _companyState);
   bool get _requiresState => _gstTreatment == 'Domestic' || _merchantExporter;
   String? get _gstError {
     if (_requiresState &&
@@ -707,9 +702,6 @@ class _ProformaScreenState extends State<ProformaScreen> {
       _companyBankDetails = data['bankDetails'];
       _companyLogoUrl = (data['logoUrl'] ?? '').toString();
       _companyState = (data['state'] ?? '').toString().trim();
-      if (_companyState.isEmpty && widget.companyId == 'memco-demo') {
-        _companyState = 'Maharashtra';
-      }
 
       final configuredPrefix = (data['proformaPrefix'] ?? '').toString().trim();
       if (configuredPrefix.isNotEmpty) {

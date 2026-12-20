@@ -96,6 +96,9 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
     'JPY': 'JPY ',
   };
 
+  String get _displayCurrencySymbol =>
+      _currency == 'INR' ? '₹' : (_currencySymbols[_currency] ?? '$_currency ');
+
   void _applyExportTerms() {
     _dynamicTerms = [
       TermRow(title: 'Payment', value: '100% advance through bank by way of TT'),
@@ -1031,6 +1034,11 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
     _selectedCustomerLabel = _clientNameController.text.trim();
     _gstController.text = data['gstNo']?.toString() ?? '';
     _isInterState = data['isInterState'] as bool? ?? false;
+    _isExportQuotation = data['isExport'] == true;
+    final savedCurrency = data['currency']?.toString() ?? 'INR';
+    _currency = _supportedCurrencies.contains(savedCurrency)
+        ? savedCurrency
+        : 'INR';
 
     _linkedInquiryId = _cleanOptionalString(data['inquiryId']);
     _linkedInquiryNumber = _cleanOptionalString(
@@ -2118,6 +2126,19 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
         totalGst = double.tryParse(extras['baseGst'].toString()) ?? 0.0;
       }
 
+      if (_isExportQuotation) {
+        // Export quotations carry no GST; keep the rate so it returns when
+        // the quotation is switched back to domestic.
+        if (totalGst > 0) {
+          extras['baseGst'] = totalGst;
+          _itemExtras[item.id] = extras;
+        }
+        item.cgstPercent = 0.0;
+        item.sgstPercent = 0.0;
+        item.igstPercent = 0.0;
+        continue;
+      }
+
       if (totalGst > 0) {
         if (_isInterState) {
           item.igstPercent = totalGst;
@@ -2446,9 +2467,9 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
             : _contactMobileSnapshot,
         'gstNo': _gstController.text.trim(),
         'isInterState': _isInterState,
-      'isExport': _isExportQuotation,
-      'currency': _currency,
-      'currencySymbol': _currencySymbols[_currency] ?? 'Rs. ',
+        'isExport': _isExportQuotation,
+        'currency': _currency,
+        'currencySymbol': _currencySymbols[_currency] ?? 'Rs. ',
         'customerState': _customerState,
         'inquiryId': _hasLinkedInquiry ? (_linkedInquiryId ?? '') : '',
         'inquiryNumber': _hasLinkedInquiry ? (_linkedInquiryNumber ?? '') : '',
@@ -2863,9 +2884,9 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
         'customerGSTIN': _gstController.text.trim(),
         'customerGstNo': _gstController.text.trim(),
         'isInterState': _isInterState,
-      'isExport': _isExportQuotation,
-      'currency': _currency,
-      'currencySymbol': _currencySymbols[_currency] ?? 'Rs. ',
+        'isExport': _isExportQuotation,
+        'currency': _currency,
+        'currencySymbol': _currencySymbols[_currency] ?? 'Rs. ',
         'customerState': _customerState,
         'inquiryId': _hasLinkedInquiry ? (_linkedInquiryId ?? '') : '',
         'inquiryNumber': _hasLinkedInquiry ? (_linkedInquiryNumber ?? '') : '',
@@ -5590,7 +5611,7 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
             ),
           ),
           Text(
-            '${_currency == 'INR' ? '₹' : (_currencySymbols[_currency] ?? 'US. \$ ')}${amount.toStringAsFixed(2)}',
+            '$_displayCurrencySymbol${amount.toStringAsFixed(2)}',
             style: TextStyle(
               fontWeight: bold ? FontWeight.bold : FontWeight.w600,
               fontSize: size,
@@ -6444,7 +6465,7 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
                                                             ),
                                                           ),
                                                           Text(
-                                                            '${_currency == 'INR' ? '₹' : (_currencySymbols[_currency] ?? 'US. \$ ')}${item.totalAmount.toStringAsFixed(2)}',
+                                                            '$_displayCurrencySymbol${item.totalAmount.toStringAsFixed(2)}',
                                                             style: const TextStyle(
                                                               fontWeight:
                                                                   FontWeight
@@ -7057,13 +7078,16 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
                                         style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                                       ),
                                       value: _isExportQuotation,
-                                      onChanged: (v) => setState(() {
-                                        _isExportQuotation = v;
-                                        if (v) {
-                                          if (_currency == 'INR') _currency = 'USD';
-                                          _applyExportTerms();
-                                        }
-                                      }),
+                                      onChanged: (v) {
+                                        setState(() {
+                                          _isExportQuotation = v;
+                                          if (v) {
+                                            if (_currency == 'INR') _currency = 'USD';
+                                            _applyExportTerms();
+                                          }
+                                        });
+                                        _recalculateTaxes();
+                                      },
                                     ),
                                   ),
                                   const SizedBox(width: 12),
@@ -7303,7 +7327,7 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
                           ),
                         ),
                         Text(
-                          '${_currency == 'INR' ? '₹' : (_currencySymbols[_currency] ?? 'US. \$ ')} ${_cachedFinalTotal.toStringAsFixed(2)}',
+                          '$_displayCurrencySymbol ${_cachedFinalTotal.toStringAsFixed(2)}',
                           style: const TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
