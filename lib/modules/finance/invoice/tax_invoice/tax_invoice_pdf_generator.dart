@@ -167,6 +167,8 @@ class InvoicePdfGenerator {
           child: pw.Text('TAX INVOICE',
               style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold, letterSpacing: 1.2)),
         ),
+        if ((data['gstTreatment'] ?? '').toString().startsWith('Export') || (data['gstTreatment'] ?? '').toString().startsWith('SEZ'))
+          pw.Center(child: pw.Text('Supply for ${data['gstTreatment']}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10))),
         pw.SizedBox(height: 10),
 
         // Company Details, Logo, & QR
@@ -223,7 +225,7 @@ class InvoicePdfGenerator {
               pw.Expanded(
                 child: _buildGridCell('Invoice Date', _formatDate(data['invoiceDate'])),
               ),
-              pw.Expanded(
+              if (data['isInterState'] == true || data['isInterState'] == 'true') pw.Expanded(
                 child: _buildGridCell('Place of Supply', (data['placeOfSupply'] ?? '').toString()),
               ),
               pw.Expanded(
@@ -350,7 +352,7 @@ class InvoicePdfGenerator {
       'Rate',
       'Taxable Amt',
       'GST%',
-      isInterState ? 'IGST Amt' : 'CGST+SGST',
+      isInterState ? 'IGST Amt' : (data['isUtgst'] == true ? 'CGST+UTGST' : 'CGST+SGST'),
       'Total Amt'
     ];
 
@@ -392,7 +394,7 @@ class InvoicePdfGenerator {
               _buildTableCell('${_formatNum(items[i]['gstPercentage'])}%', align: pw.TextAlign.center),
               _buildTableCell(isInterState
                   ? _formatNum(items[i]['igstAmount'])
-                  : '${_formatNum(items[i]['cgstAmount'])}\n${_formatNum(items[i]['sgstAmount'])}', align: pw.TextAlign.right),
+                  : '${_formatNum(items[i]['cgstAmount'])}\n${_formatNum(items[i][data['isUtgst'] == true ? 'utgstAmount' : 'sgstAmount'])}', align: pw.TextAlign.right),
               _buildTableCell(_formatNum(items[i]['totalAmount']), align: pw.TextAlign.right, isBold: true),
             ],
           ),
@@ -464,7 +466,7 @@ class InvoicePdfGenerator {
       }
 
       double c = _parseNum(rawItem['cgstAmount']);
-      double s = _parseNum(rawItem['sgstAmount']);
+      double s = _parseNum(rawItem['sgstAmount']) + _parseNum(rawItem['utgstAmount']);
       double i = _parseNum(rawItem['igstAmount']);
 
       // Hardened: GST Fallback calculation
@@ -499,7 +501,7 @@ class InvoicePdfGenerator {
                         _buildTableCell('Taxable Value', align: pw.TextAlign.right, isBold: true),
                         if (!isInterState) ...[
                           _buildTableCell('CGST', align: pw.TextAlign.right, isBold: true),
-                          _buildTableCell('SGST', align: pw.TextAlign.right, isBold: true),
+                          _buildTableCell(data['isUtgst'] == true ? 'UTGST' : 'SGST', align: pw.TextAlign.right, isBold: true),
                         ],
                         if (isInterState)
                           _buildTableCell('IGST', align: pw.TextAlign.right, isBold: true),
@@ -535,7 +537,7 @@ class InvoicePdfGenerator {
     // Hardened: GST Fallback globally
     double computedGst = _parseNum(totals['totalGst']);
     if (computedGst == 0) {
-      computedGst = _parseNum(totals['totalCgst']) + _parseNum(totals['totalSgst']) + _parseNum(totals['totalIgst']);
+      computedGst = _parseNum(totals['totalCgst']) + _parseNum(totals['totalSgst']) + _parseNum(totals['totalIgst']) + _parseNum(totals['totalUtgst']);
     }
 
     return pw.Row(
@@ -555,6 +557,7 @@ class InvoicePdfGenerator {
                 _buildSummaryRow('Total Taxable Value', _parseNum(totals['totalTaxable'])),
                 if (_parseNum(totals['totalCgst']) > 0) _buildSummaryRow('Total CGST', _parseNum(totals['totalCgst'])),
                 if (_parseNum(totals['totalSgst']) > 0) _buildSummaryRow('Total SGST', _parseNum(totals['totalSgst'])),
+                if (_parseNum(totals['totalUtgst']) > 0) _buildSummaryRow('Total UTGST', _parseNum(totals['totalUtgst'])),
                 if (_parseNum(totals['totalIgst']) > 0) _buildSummaryRow('Total IGST', _parseNum(totals['totalIgst'])),
                 pw.Divider(color: PdfColors.grey300),
                 _buildSummaryRow('Total Tax Amount', computedGst, isBold: true),

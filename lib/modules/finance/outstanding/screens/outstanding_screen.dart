@@ -634,9 +634,52 @@ class _OutstandingScreenState extends State<OutstandingScreen> {
               }
 
               try {
-                DocumentSnapshot doc = await FirebaseFirestore.instance
+                final companyRef = FirebaseFirestore.instance
                     .collection('companies')
-                    .doc(widget.companyId)
+                    .doc(widget.companyId);
+
+                final taxDoc = await companyRef.collection('tax_invoices').doc(safeInvoiceId).get();
+                if (taxDoc.exists) {
+                  final d = taxDoc.data() ?? {};
+                  final totals = (d['totals'] as Map?) ?? {};
+                  final basic = (totals['totalTaxable'] as num?)?.toDouble() ?? 0.0;
+                  final gst = (totals['totalGst'] as num?)?.toDouble() ?? 0.0;
+                  final grand = (totals['grandTotal'] as num?)?.toDouble() ?? 0.0;
+                  final rec = (d['amountReceived'] as num?)?.toDouble() ?? 0.0;
+                  final bal = (d['amountOutstanding'] as num?)?.toDouble() ?? 0.0;
+                  final gstTds = (d['gstTdsReconciliation'] as Map?) ?? {};
+                  final tds = (gstTds['tdsDeducted'] as num?)?.toDouble() ?? 0.0;
+                  if (mounted) {
+                    showDialog(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: Text('Tax Invoice ${d['invoiceNumber'] ?? ''} (${d['financialYear'] ?? ''})'),
+                        content: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Customer: ${d['customerName'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                            Text('Date: ${(d['invoiceDate'] ?? '').toString().split('T').first}'),
+                            const Divider(height: 16),
+                            Text('Basic Taxable: ₹${basic.toStringAsFixed(2)}'),
+                            Text('GST Billed: ₹${gst.toStringAsFixed(2)}'),
+                            Text('TDS Deducted: ₹${tds.toStringAsFixed(2)}'),
+                            Text('Grand Total: ₹${grand.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                            const SizedBox(height: 6),
+                            Text('Amount Received: ₹${rec.toStringAsFixed(2)}'),
+                            Text('Outstanding Balance: ₹${bal.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.red)),
+                          ],
+                        ),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Close')),
+                        ],
+                      ),
+                    );
+                  }
+                  return;
+                }
+
+                DocumentSnapshot doc = await companyRef
                     .collection('export_invoices')
                     .doc(safeInvoiceId)
                     .get();

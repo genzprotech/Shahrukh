@@ -1058,7 +1058,7 @@ class _ScreensCustomerListState extends State<ScreensCustomerList> {
   }
 
   Widget _buildTableView(CustomerActionCallbacks callbacks, double maxWidth, {required bool canEdit, required bool canDelete, required bool canCreate}) {
-    final double minWidth = math.max(1020.0, maxWidth);
+    final double minWidth = math.max(1140.0, maxWidth);
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: ConstrainedBox(
@@ -1076,19 +1076,26 @@ class _ScreensCustomerListState extends State<ScreensCustomerList> {
                   child: const Row(
                     children: [
                       SizedBox(width: 40),
+                      SizedBox(width: 12),
                       SizedBox(width: 250, child: Text('Company', style: _kTableHeaderStyle)),
+                      SizedBox(width: 12),
                       SizedBox(width: 160, child: Text('Location', style: _kTableHeaderStyle)),
+                      SizedBox(width: 12),
                       SizedBox(width: 140, child: Text('Contact', style: _kTableHeaderStyle)),
+                      SizedBox(width: 12),
                       SizedBox(width: 120, child: Text('Status / Stage', style: _kTableHeaderStyle)),
+                      SizedBox(width: 12),
                       SizedBox(width: 130, child: Text('Assigned To', style: _kTableHeaderStyle)),
+                      SizedBox(width: 12),
                       SizedBox(width: 120, child: Text('Activity & Audit', style: _kTableHeaderStyle)),
-                      SizedBox(width: 60, child: Text('Actions', style: _kTableHeaderStyle)),
+                      SizedBox(width: 12),
+                      SizedBox(width: 60, child: Center(child: Text('Actions', style: _kTableHeaderStyle))),
                     ],
                   ),
                 ),
               ),
               SliverFixedExtentList(
-                itemExtent: 48.0,
+                itemExtent: 72.0,
                 delegate: SliverChildBuilderDelegate(
                       (context, index) {
                     final doc = _filteredItems[index];
@@ -1306,16 +1313,24 @@ class CustomerTableRowWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final assignedDisplay = doc.assignedToUid.isNotEmpty ? _resolveUserName(doc.assignedToUid, doc.assignedToName) : '-';
+    final companyDisplay = doc.displayName.isNotEmpty ? doc.displayName : '(Unnamed)';
+    final locationDisplay = doc.locationText.isNotEmpty ? doc.locationText : '-';
 
     return InkWell(
       onTap: () => callbacks.onProfile(doc),
       child: Container(
         decoration: isSelected ? _kSelectedRowDecoration : _kRowDecoration,
-        padding: _kCardPadding,
+        padding: _kRowPadding,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            SizedBox(width: 40, child: Checkbox(value: isSelected, onChanged: (_) => onToggleSelection(doc.id))),
+            SizedBox(
+              width: 40,
+              child: Center(
+                child: Checkbox(value: isSelected, onChanged: (_) => onToggleSelection(doc.id)),
+              ),
+            ),
+            const SizedBox(width: 12),
             SizedBox(
               width: 250,
               child: Container(
@@ -1324,13 +1339,40 @@ class CustomerTableRowWidget extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(doc.displayName.isNotEmpty ? doc.displayName : '(Unnamed)', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13), maxLines: 1, overflow: TextOverflow.ellipsis),
-                    if (doc.customerCode.isNotEmpty) Text(doc.customerCode, style: _kCustomerCodeStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    Tooltip(
+                      message: companyDisplay,
+                      child: Text(
+                        companyDisplay,
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (doc.customerCode.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(doc.customerCode, style: _kCustomerCodeStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ],
                   ],
                 ),
               ),
             ),
-            SizedBox(width: 160, child: Container(alignment: Alignment.centerLeft, child: Text(doc.locationText.isNotEmpty ? doc.locationText : '-', style: _kTableTextStyle, maxLines: 1, overflow: TextOverflow.ellipsis))),
+            const SizedBox(width: 12),
+            SizedBox(
+              width: 160,
+              child: Container(
+                alignment: Alignment.centerLeft,
+                child: Tooltip(
+                  message: locationDisplay,
+                  child: Text(
+                    locationDisplay,
+                    style: _kTableTextStyle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
             SizedBox(
               width: 140,
               child: Container(
@@ -1340,11 +1382,15 @@ class CustomerTableRowWidget extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(doc.contactName.isNotEmpty ? doc.contactName : '-', style: _kTableTextStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    Text(doc.phone, style: _kTableMutedStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    if (doc.phone.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(doc.phone, style: _kTableMutedStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ],
                   ],
                 ),
               ),
             ),
+            const SizedBox(width: 12),
             SizedBox(
               width: 120,
               child: Container(
@@ -1354,12 +1400,17 @@ class CustomerTableRowWidget extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(doc.status.isNotEmpty ? doc.status : '-', style: TextStyle(fontSize: 12, color: _statusFg(doc.status), fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis),
-                    Text(doc.customerStage, style: _kTableMutedStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    if (doc.customerStage.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(doc.customerStage, style: _kTableMutedStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ],
                   ],
                 ),
               ),
             ),
+            const SizedBox(width: 12),
             SizedBox(width: 130, child: Container(alignment: Alignment.centerLeft, child: Text(assignedDisplay, style: _kTableTextStyle, maxLines: 1, overflow: TextOverflow.ellipsis))),
+            const SizedBox(width: 12),
             SizedBox(
                 width: 120,
                 child: Container(
@@ -1369,15 +1420,16 @@ class CustomerTableRowWidget extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('C: ${_formatCompactDate(doc.createdAt)}', style: _kActivityTextStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      const SizedBox(height: 4),
                       Text('U: ${_formatCompactDate(doc.updatedAt)}', style: _kActivityTextStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
                     ],
                   ),
                 )
             ),
+            const SizedBox(width: 12),
             SizedBox(
                 width: 60,
-                child: Container(
-                  alignment: Alignment.centerLeft,
+                child: Center(
                   child: PopupMenuButton<String>(
                     icon: Icon(Icons.more_vert, color: Colors.grey.shade600),
                     padding: EdgeInsets.zero,
