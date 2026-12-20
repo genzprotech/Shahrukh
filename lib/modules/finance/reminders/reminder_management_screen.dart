@@ -72,6 +72,38 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                  stream: FirebaseFirestore.instance
+                      .collection('companies')
+                      .doc(widget.companyId)
+                      .collection('customers')
+                      .limit(200)
+                      .snapshots(),
+                  builder: (context, custSnap) {
+                    final custDocs = custSnap.data?.docs ?? [];
+                    return DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Select Customer (CRM)'),
+                      items: custDocs.map((d) {
+                        final data = d.data();
+                        final name = (data['name'] ?? data['customerName'] ?? d.id).toString();
+                        final email = (data['email'] ?? data['contactEmail'] ?? '').toString();
+                        return DropdownMenuItem<String>(
+                          value: '${d.id}||$email',
+                          child: Text(email.isNotEmpty ? '$name ($email)' : name, overflow: TextOverflow.ellipsis),
+                        );
+                      }).toList(),
+                      onChanged: (val) {
+                        if (val == null) return;
+                        final parts = val.split('||');
+                        if (parts.length > 1 && parts[1].isNotEmpty) {
+                          toCtrl.text = parts[1];
+                        }
+                      },
+                    );
+                  },
+                ),
+                const SizedBox(height: 8),
                 TextField(controller: toCtrl, decoration: const InputDecoration(labelText: 'Recipient Email *')),
                 const SizedBox(height: 8),
                 TextField(controller: refCtrl, decoration: const InputDecoration(labelText: 'Invoice / Proforma No.')),
