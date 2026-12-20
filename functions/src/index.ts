@@ -250,11 +250,22 @@ export const processQuotationEmails = onSchedule({schedule: "every 15 minutes", 
           const endAt = new Date(quotationTimestampMillis(data.reminderEndAt) || sentAt.getTime() + 30 * 86400000);
           const currentCount = Number(data.reminderCount || 0) + 1;
           const maxReminders = Number(data.maxReminders || 4);
+          const intervalHours = Number(data.intervalHours || 0);
           const intervalDays = Number(data.intervalDays || 7);
-          const next = new Date(Date.now() + intervalDays * 86400000);
-          if (next.getDay() === 0) next.setDate(next.getDate() + 1);
+          const next = intervalHours > 0
+            ? new Date(Date.now() + intervalHours * 3600000)
+            : new Date(Date.now() + intervalDays * 86400000);
+          if (intervalHours === 0 && next.getDay() === 0) next.setDate(next.getDate() + 1);
+          const followUps = Array.isArray(data.quotationFollowUps) ? data.quotationFollowUps : [];
+          const nextTemplate = followUps[currentCount] as Record<string, unknown> | undefined;
           if (currentCount < maxReminders && next <= endAt) {
-            await item.ref.set({scheduledAt: admin.firestore.Timestamp.fromDate(next), status: "pending", reminderCount: currentCount}, {merge: true});
+            await item.ref.set({
+              scheduledAt: admin.firestore.Timestamp.fromDate(next),
+              status: "pending",
+              reminderCount: currentCount,
+              ...(nextTemplate?.subject ? {subject: String(nextTemplate.subject)} : {}),
+              ...(nextTemplate?.body ? {body: String(nextTemplate.body)} : {}),
+            }, {merge: true});
             await company.ref.collection("quotations").doc(callableString(data.quotationId)).set({nextReminderAt: admin.firestore.Timestamp.fromDate(next)}, {merge: true});
           } else {
             await item.ref.set({status: "completed", reminderCount: currentCount, completedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});

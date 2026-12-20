@@ -56,6 +56,7 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
               : 'Follow-up Reminder: Quotation',
     );
     int intervalDays = kind == 'proforma_reminder' ? 2 : 7;
+    int intervalHours = 0;
 
     showDialog(
       context: context,
@@ -78,15 +79,25 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                 TextField(controller: subjectCtrl, decoration: const InputDecoration(labelText: 'Subject')),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<int>(
-                  value: intervalDays,
+                  value: intervalHours > 0 ? -1 : intervalDays,
                   decoration: const InputDecoration(labelText: 'Reminder Interval'),
                   items: const [
+                    DropdownMenuItem(value: -1, child: Text('Hourly (1 hour)')),
                     DropdownMenuItem(value: 1, child: Text('Daily (1 day)')),
                     DropdownMenuItem(value: 2, child: Text('Alternate-day (2 days)')),
                     DropdownMenuItem(value: 3, child: Text('Every 3 days')),
                     DropdownMenuItem(value: 7, child: Text('Weekly (7 days)')),
+                    DropdownMenuItem(value: 30, child: Text('Monthly (30 days)')),
                   ],
-                  onChanged: (v) => setDialogState(() => intervalDays = v ?? 2),
+                  onChanged: (v) => setDialogState(() {
+                    if (v == -1) {
+                      intervalHours = 1;
+                      intervalDays = 0;
+                    } else {
+                      intervalHours = 0;
+                      intervalDays = v ?? 2;
+                    }
+                  }),
                 ),
               ],
             ),
@@ -96,7 +107,30 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
             ElevatedButton(
               onPressed: () async {
                 if (toCtrl.text.trim().isEmpty) return;
-                final next = DateTime.now().add(Duration(days: intervalDays));
+                final next = intervalHours > 0
+                    ? DateTime.now().add(Duration(hours: intervalHours))
+                    : DateTime.now().add(Duration(days: intervalDays));
+                final refNo = refCtrl.text.trim();
+                final quotationFollowUps = kind == 'quotation_reminder'
+                    ? [
+                        {
+                          'subject': 'Follow-up 1: Quotation $refNo Review & Confirmation',
+                          'body': 'Dear Customer,\n\nWe hope you had a chance to review our quotation $refNo. Please let us know if you need any additional details.\n\nRegards,\nMEMCO',
+                        },
+                        {
+                          'subject': 'Follow-up 2: Technical or Commercial Clarifications ($refNo)',
+                          'body': 'Dear Customer,\n\nChecking in regarding quotation $refNo. We would be glad to clarify any technical specifications or commercial terms.\n\nRegards,\nMEMCO',
+                        },
+                        {
+                          'subject': 'Follow-up 3: Production Slot & Delivery Schedule ($refNo)',
+                          'body': 'Dear Customer,\n\nWe are planning our upcoming production schedule and wanted to check if you are ready to proceed with quotation $refNo.\n\nRegards,\nMEMCO',
+                        },
+                        {
+                          'subject': 'Final Follow-up: Quotation $refNo Validity & Next Steps',
+                          'body': 'Dear Customer,\n\nThis is our final follow-up regarding quotation $refNo before its validity window closes. Please reach out if you would like us to extend or revise it.\n\nRegards,\nMEMCO',
+                        },
+                      ]
+                    : null;
                 await FirebaseFirestore.instance
                     .collection('companies')
                     .doc(widget.companyId)
@@ -105,11 +139,13 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                   'companyId': widget.companyId,
                   'kind': kind,
                   'toEmail': toCtrl.text.trim(),
-                  'invoiceNumber': refCtrl.text.trim(),
-                  'subject': subjectCtrl.text.trim(),
-                  'body': 'Dear Customer,\n\nThis is a gentle reminder regarding ${refCtrl.text.trim()}.\n\nRegards,\nMEMCO',
+                  'invoiceNumber': refNo,
+                  'subject': quotationFollowUps != null ? quotationFollowUps[0]['subject'] : subjectCtrl.text.trim(),
+                  'body': quotationFollowUps != null ? quotationFollowUps[0]['body'] : 'Dear Customer,\n\nThis is a gentle reminder regarding $refNo.\n\nRegards,\nMEMCO',
                   'intervalDays': intervalDays,
+                  'intervalHours': intervalHours,
                   if (kind == 'quotation_reminder') 'maxReminders': 4,
+                  if (quotationFollowUps != null) 'quotationFollowUps': quotationFollowUps,
                   'scheduledAt': Timestamp.fromDate(next),
                   'status': 'pending',
                   'reminderCount': 0,
