@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'proforma_invoice_pdf_generator.dart';
+import 'proforma_gst.dart';
 
 const Color primaryColor = Color(0xFF1E3A8A);
 const Color accentColor = Color(0xFF2563EB);
@@ -28,6 +29,8 @@ class ProformaLocalItem {
   double sgstPercent;
   double igstPercent;
   double availableStock;
+  double? nominalGstPercent;
+  bool isUtgst;
 
   ProformaLocalItem({
     required this.id,
@@ -43,6 +46,8 @@ class ProformaLocalItem {
     required this.sgstPercent,
     required this.igstPercent,
     required this.availableStock,
+    this.nominalGstPercent,
+    this.isUtgst = false,
   });
 
   double get subtotal => quantity * unitPrice;
@@ -66,9 +71,13 @@ class ProformaLocalItem {
       'unitPrice': unitPrice,
       'discountPercent': discountPercent,
       'cgstPercent': cgstPercent,
-      'sgstPercent': sgstPercent,
+      'sgstPercent': isUtgst ? 0.0 : sgstPercent,
+      'utgstPercent': isUtgst ? sgstPercent : 0.0,
       'igstPercent': igstPercent,
       'availableStock': availableStock,
+      'isUtgst': isUtgst,
+      'nominalGstPercent':
+          nominalGstPercent ?? cgstPercent + sgstPercent + igstPercent,
     };
   }
 
@@ -87,11 +96,20 @@ class ProformaLocalItem {
       cgstPercent:
           double.tryParse(map['cgstPercent']?.toString() ?? '0') ?? 0.0,
       sgstPercent:
-          double.tryParse(map['sgstPercent']?.toString() ?? '0') ?? 0.0,
+          double.tryParse(
+            (map['isUtgst'] == true ? map['utgstPercent'] : map['sgstPercent'])
+                    ?.toString() ??
+                '0',
+          ) ??
+          0.0,
+      isUtgst: map['isUtgst'] == true,
       igstPercent:
           double.tryParse(map['igstPercent']?.toString() ?? '0') ?? 0.0,
       availableStock:
           double.tryParse(map['availableStock']?.toString() ?? '0') ?? 0.0,
+      nominalGstPercent: double.tryParse(
+        map['nominalGstPercent']?.toString() ?? '',
+      ),
     );
   }
 }
@@ -157,6 +175,65 @@ class _ProformaScreenState extends State<ProformaScreen> {
   bool _isLoading = false;
   String? _errorMessage;
   bool _isInterState = false;
+  String _gstTreatment = 'Domestic';
+  static const _gstTreatments = [
+    'Domestic',
+    merchantExporterTreatment,
+    'Export - with IGST',
+    'Export - without IGST',
+    'SEZ - with IGST',
+    'SEZ - without IGST',
+  ];
+  bool get _withoutIgst => _gstTreatment.endsWith('without IGST');
+  bool get _merchantExporter => _gstTreatment == merchantExporterTreatment;
+  bool get _useIgst =>
+      (_gstTreatment != 'Domestic' && !_merchantExporter) || _isInterState;
+  bool _merchantConfirmed = false;
+  bool get _useUtgst =>
+      !_useIgst && isUtgstState(gstStateKey(_supplierState, _companyGst));
+  final _placeOfSupplyController = TextEditingController();
+  String get _billingState =>
+      registeredGstState(_gstController.text, _customerStateController.text);
+  String get _placeOfSupply => _placeOfSupplyController.text.trim().isNotEmpty
+      ? _placeOfSupplyController.text.trim()
+      : _billingState;
+  String get _supplierState => registeredGstState(
+    _companyGst,
+    _companyState.isNotEmpty
+        ? _companyState
+        : (widget.companyId == 'memco-demo' ? 'Maharashtra' : ''),
+  );
+  bool get _requiresState => _gstTreatment == 'Domestic' || _merchantExporter;
+  String? get _gstError {
+    if (_requiresState &&
+        (gstStateKey(_supplierState).isEmpty ||
+            gstStateKey(_placeOfSupply).isEmpty)) {
+      return 'Enter the customer GSTIN or state and ensure the company registration state is configured.';
+    }
+    if (_merchantExporter &&
+        (!_merchantConfirmed ||
+            !RegExp(
+              r'^[0-9]{2}[A-Z0-9]{13}$',
+            ).hasMatch(_gstController.text.trim().toUpperCase()))) {
+      return 'Confirm merchant exporter eligibility and enter the registered recipient GSTIN.';
+    }
+    return null;
+  }
+
+  static const double _defaultProductGst = 18.0;
+
+  bool _fixedAdvance = false;
+  double _fixedAdvanceAmount = 0;
+  String? get _paymentError {
+    final value = double.tryParse(_advancePercentController.text.trim());
+    final limit = _fixedAdvance ? _cachedFinalTotal : 100.0;
+    if (value == null || !value.isFinite || value < 0 || value > limit) {
+      return _fixedAdvance
+          ? 'Enter an amount between zero and the total.'
+          : 'Enter a percentage from 0 to 100.';
+    }
+    return null;
+  }
 
   String? _selectedCustomerId;
   final TextEditingController _customerNameController = TextEditingController();
@@ -230,16 +307,16 @@ class _ProformaScreenState extends State<ProformaScreen> {
   double _cachedRoundOff = 0.0;
   double _cachedFinalTotal = 0.0;
 
-  double _advancePercent = 50.0;
-  double _balancePercent = 50.0;
+  double _advancePercent = 0.0;
+  double _balancePercent = 100.0;
   double _advanceAmount = 0.0;
   double _balanceAmount = 0.0;
 
   final TextEditingController _advancePercentController = TextEditingController(
-    text: '50.0',
+    text: '0',
   );
   final TextEditingController _balancePercentController = TextEditingController(
-    text: '50.0',
+    text: '100',
   );
 
   List<ProformaTermRow> _dynamicTerms = [];
@@ -302,9 +379,18 @@ class _ProformaScreenState extends State<ProformaScreen> {
     _customerStateController.addListener(() {
       if (_isSameAsBilling) {
         _shippingStateController.text = _customerStateController.text;
-        _checkInterState();
       }
+      _checkInterState();
     });
+    _gstController.addListener(() {
+      _merchantConfirmed = false;
+      final resolved = registeredGstState(_gstController.text, '');
+      if (resolved.isNotEmpty && _customerStateController.text != resolved) {
+        _customerStateController.text = resolved;
+      }
+      _checkInterState();
+    });
+    _placeOfSupplyController.addListener(_checkInterState);
   }
 
   Future<void> _initializeScreen() async {
@@ -322,7 +408,7 @@ class _ProformaScreenState extends State<ProformaScreen> {
       _proformaNumberController.text = 'Auto-generated on Save';
     }
 
-    _calculateTotals();
+    _checkInterState();
     if (mounted) setState(() => _isLoading = false);
   }
 
@@ -436,13 +522,19 @@ class _ProformaScreenState extends State<ProformaScreen> {
         0.0;
 
     _packingChargesExtra = data['packingChargesExtra'] as bool? ?? true;
+    _gstTreatment = _gstTreatments.contains(data['gstTreatment'])
+        ? data['gstTreatment'] as String
+        : 'Domestic';
+    _merchantConfirmed = data['merchantExporterConfirmed'] == true;
+    _placeOfSupplyController.text =
+        data['placeOfSupplyOverride']?.toString() ?? '';
+    _fixedAdvance = data['paymentMode'] == 'amount';
     _advancePercent =
-        double.tryParse(data['advancePercent']?.toString() ?? '50') ?? 50.0;
-    _balancePercent =
-        double.tryParse(data['balancePercent']?.toString() ?? '50') ?? 50.0;
-
-    _advancePercentController.text = _advancePercent.toString();
-    _balancePercentController.text = _balancePercent.toString();
+        double.tryParse(data['advancePercent']?.toString() ?? '0') ?? 0;
+    _fixedAdvanceAmount =
+        double.tryParse(data['advanceAmount']?.toString() ?? '0') ?? 0;
+    _advancePercentController.text =
+        (_fixedAdvance ? _fixedAdvanceAmount : _advancePercent).toString();
 
     dynamic loadedBankDetails = data['bankDetails'];
     if (loadedBankDetails != null &&
@@ -513,6 +605,7 @@ class _ProformaScreenState extends State<ProformaScreen> {
     _contactPersonController.dispose();
     _gstController.dispose();
     _customerStateController.dispose();
+    _placeOfSupplyController.dispose();
 
     _shippingNameController.dispose();
     _shippingAddressController.dispose();
@@ -601,12 +694,22 @@ class _ProformaScreenState extends State<ProformaScreen> {
       _companyPhone = (data['phone'] ?? data['mobile'] ?? '').toString();
       _companyEmail = (data['email'] ?? '').toString();
       _companyWebsite = (data['website'] ?? '').toString();
-      _companyGst = (data['gstNo'] ?? data['gst'] ?? '').toString();
+      _companyGst =
+          (data['gstNo'] ??
+                  data['gst'] ??
+                  data['gstin'] ??
+                  data['gstNumber'] ??
+                  data['gstNormalized'] ??
+                  '')
+              .toString();
       _companyCin = (data['cin'] ?? '').toString();
       _companyPan = (data['pan'] ?? '').toString();
       _companyBankDetails = data['bankDetails'];
       _companyLogoUrl = (data['logoUrl'] ?? '').toString();
-      _companyState = (data['state'] ?? '').toString().trim().toLowerCase();
+      _companyState = (data['state'] ?? '').toString().trim();
+      if (_companyState.isEmpty && widget.companyId == 'memco-demo') {
+        _companyState = 'Maharashtra';
+      }
 
       final configuredPrefix = (data['proformaPrefix'] ?? '').toString().trim();
       if (configuredPrefix.isNotEmpty) {
@@ -635,8 +738,20 @@ class _ProformaScreenState extends State<ProformaScreen> {
             .toString();
         _contactPersonController.text =
             (data['contactPerson'] ?? data['contactName'] ?? '').toString();
-        _gstController.text = (data['gstNo'] ?? data['gst'] ?? '').toString();
-        _customerStateController.text = (data['state'] ?? '').toString().trim();
+        _gstController.text =
+            (data['gstNo'] ??
+                    data['gst'] ??
+                    data['gstin'] ??
+                    data['gstNumber'] ??
+                    data['gstNormalized'] ??
+                    '')
+                .toString();
+        _customerStateController.text = registeredGstState(
+          _gstController.text,
+          (data['state'] ?? '').toString(),
+        );
+        _placeOfSupplyController.clear();
+        _merchantConfirmed = false;
 
         if (_isSameAsBilling) {
           _copyBillingToShipping();
@@ -918,13 +1033,7 @@ class _ProformaScreenState extends State<ProformaScreen> {
 
         _packingChargesExtra =
             data['packingChargesExtra'] as bool? ?? _packingChargesExtra;
-        _advancePercent =
-            double.tryParse(data['advancePercent']?.toString() ?? '50') ?? 50.0;
-        _balancePercent =
-            double.tryParse(data['balancePercent']?.toString() ?? '50') ?? 50.0;
-
-        _advancePercentController.text = _advancePercent.toString();
-        _balancePercentController.text = _balancePercent.toString();
+        // Payment amounts belong to each invoice; new invoices start at zero.
 
         if (widget.existingProforma == null && widget.proformaId == null) {
           dynamic savedBankDetails = data['bankDetails'];
@@ -1005,33 +1114,30 @@ class _ProformaScreenState extends State<ProformaScreen> {
   }
 
   void _checkInterState() {
-    String effectiveShippingState = _isSameAsBilling
-        ? _customerStateController.text
-        : _shippingStateController.text;
-    if (_companyState.isEmpty || effectiveShippingState.isEmpty) {
-      _isInterState = false;
-    } else {
-      _isInterState =
-          _companyState.toLowerCase().trim() !=
-          effectiveShippingState.toLowerCase().trim();
-    }
+    final supplier = gstStateKey(_supplierState, _companyGst);
+    final destination = gstStateKey(_placeOfSupply, _gstController.text);
+    _isInterState =
+        supplier.isNotEmpty &&
+        destination.isNotEmpty &&
+        supplier != destination;
     _recalculateTaxes();
   }
 
   void _recalculateTaxes() {
-    for (var item in _items) {
-      double totalGst = item.cgstPercent + item.sgstPercent + item.igstPercent;
-      if (totalGst > 0) {
-        if (_isInterState) {
-          item.igstPercent = totalGst;
-          item.cgstPercent = 0.0;
-          item.sgstPercent = 0.0;
-        } else {
-          item.cgstPercent = totalGst / 2;
-          item.sgstPercent = totalGst / 2;
-          item.igstPercent = 0.0;
-        }
-      }
+    for (final item in _items) {
+      final rate =
+          item.nominalGstPercent ??
+          (item.cgstPercent + item.sgstPercent + item.igstPercent);
+      item.nominalGstPercent = rate;
+      item.isUtgst = _useUtgst;
+      final rates = proformaGstRates(
+        treatment: _gstTreatment,
+        interState: _isInterState,
+        nominalRate: rate,
+      );
+      item.cgstPercent = rates.cgst;
+      item.sgstPercent = rates.sgst;
+      item.igstPercent = rates.igst;
     }
     _calculateTotals();
   }
@@ -1062,8 +1168,19 @@ class _ProformaScreenState extends State<ProformaScreen> {
     _cachedFinalTotal = _cachedGrandTotal.roundToDouble();
     _cachedRoundOff = _cachedFinalTotal - _cachedGrandTotal;
 
-    _advanceAmount = _cachedFinalTotal * (_advancePercent / 100);
-    _balanceAmount = _cachedFinalTotal - _advanceAmount;
+    final total = _cachedFinalTotal > 0 ? _cachedFinalTotal : 0.0;
+    final input = _fixedAdvance
+        ? _fixedAdvanceAmount
+        : total * _advancePercent / 100;
+    _advanceAmount = (input.clamp(0.0, total) * 100).round() / 100;
+    _balanceAmount = total - _advanceAmount;
+    if (_fixedAdvance) {
+      _advancePercent = total == 0 ? 0 : _advanceAmount / total * 100;
+    }
+    _balancePercent = 100 - _advancePercent;
+    _balancePercentController.text = _fixedAdvance
+        ? _balanceAmount.toStringAsFixed(2)
+        : _balancePercent.toStringAsFixed(2);
 
     if (mounted) setState(() {});
   }
@@ -1121,6 +1238,14 @@ class _ProformaScreenState extends State<ProformaScreen> {
   }
 
   Future<void> _saveProforma() async {
+    if (_gstError != null) {
+      _setError(_gstError!);
+      return;
+    }
+    if (_paymentError != null) {
+      _setError(_paymentError!);
+      return;
+    }
     if (!_formKey.currentState!.validate()) {
       _setError('Please fill required fields.');
       return;
@@ -1212,8 +1337,13 @@ class _ProformaScreenState extends State<ProformaScreen> {
         'mobile': _mobileController.text.trim(),
         'contactPerson': _contactPersonController.text.trim(),
         'gstNo': _gstController.text.trim(),
-        'customerState': _customerStateController.text.trim(),
-        'isInterState': _isInterState,
+        'customerState': _billingState,
+        'isInterState': _useIgst,
+        'gstTreatment': _gstTreatment,
+        'supplierState': _supplierState,
+        'placeOfSupply': _placeOfSupply,
+        'placeOfSupplyOverride': _placeOfSupplyController.text.trim(),
+        'merchantExporterConfirmed': _merchantExporter && _merchantConfirmed,
 
         'isSameAsBilling': _isSameAsBilling,
         'shippingName': _shippingNameController.text.trim(),
@@ -1244,7 +1374,9 @@ class _ProformaScreenState extends State<ProformaScreen> {
         'globalDiscountAmount': _cachedGlobalDiscountAmount,
         'totalTaxableAmount': _cachedTaxableAmount,
         'totalCgst': _cachedCgst,
-        'totalSgst': _cachedSgst,
+        'totalSgst': _useUtgst ? 0.0 : _cachedSgst,
+        'totalUtgst': _useUtgst ? _cachedSgst : 0.0,
+        'isUtgst': _useUtgst,
         'totalIgst': _cachedIgst,
         'taxAmount': _cachedTaxAmount,
         'grandTotal': _cachedGrandTotal,
@@ -1253,6 +1385,7 @@ class _ProformaScreenState extends State<ProformaScreen> {
 
         'dynamicTerms': mappedTerms,
 
+        'paymentMode': _fixedAdvance ? 'amount' : 'percentage',
         'advancePercent': _advancePercent,
         'balancePercent': _balancePercent,
         'advanceAmount': _advanceAmount,
@@ -1363,6 +1496,7 @@ class _ProformaScreenState extends State<ProformaScreen> {
           .doc(_currentUserUid)
           .set({
             'dynamicTerms': mappedTerms,
+            'paymentMode': _fixedAdvance ? 'amount' : 'percentage',
             'advancePercent': _advancePercent,
             'balancePercent': _balancePercent,
             'bankDetails': bankDetailsMap,
@@ -1398,12 +1532,17 @@ class _ProformaScreenState extends State<ProformaScreen> {
 
       'customerName': _customerNameController.text.trim(),
       'billingAddress': _billingAddressController.text.trim(),
-      'customerState': _customerStateController.text.trim(),
+      'customerState': _billingState,
       'gstNo': _gstController.text.trim(),
       'contactPerson': _contactPersonController.text.trim(),
       'mobile': _mobileController.text.trim(),
       'email': _emailController.text.trim(),
-      'isInterState': _isInterState,
+      'isInterState': _useIgst,
+      'gstTreatment': _gstTreatment,
+      'supplierState': _supplierState,
+      'placeOfSupply': _placeOfSupply,
+      'placeOfSupplyOverride': _placeOfSupplyController.text.trim(),
+      'merchantExporterConfirmed': _merchantExporter && _merchantConfirmed,
 
       'shippingName': _isSameAsBilling
           ? _customerNameController.text.trim()
@@ -1421,7 +1560,7 @@ class _ProformaScreenState extends State<ProformaScreen> {
           ? _mobileController.text.trim()
           : _shippingMobileController.text.trim(),
       'shippingState': _isSameAsBilling
-          ? _customerStateController.text.trim()
+          ? _billingState
           : _shippingStateController.text.trim(),
 
       'companyName': _companyName,
@@ -1440,13 +1579,16 @@ class _ProformaScreenState extends State<ProformaScreen> {
       'globalDiscountAmount': _cachedGlobalDiscountAmount,
       'totalTaxableAmount': _cachedTaxableAmount,
       'totalCgst': _cachedCgst,
-      'totalSgst': _cachedSgst,
+      'totalSgst': _useUtgst ? 0.0 : _cachedSgst,
+      'totalUtgst': _useUtgst ? _cachedSgst : 0.0,
+      'isUtgst': _useUtgst,
       'totalIgst': _cachedIgst,
       'taxAmount': _cachedTaxAmount,
       'grandTotal': _cachedGrandTotal,
       'roundOff': _cachedRoundOff,
       'finalTotal': _cachedFinalTotal,
 
+      'paymentMode': _fixedAdvance ? 'amount' : 'percentage',
       'advancePercent': _advancePercent,
       'balancePercent': _balancePercent,
       'advanceAmount': _advanceAmount,
@@ -1492,6 +1634,14 @@ class _ProformaScreenState extends State<ProformaScreen> {
   }
 
   void _onPreviewPressed() {
+    if (_gstError != null) {
+      _showSnack(_gstError!, isError: true);
+      return;
+    }
+    if (_paymentError != null) {
+      _showSnack(_paymentError!, isError: true);
+      return;
+    }
     if (_items.isEmpty) {
       _showSnack('Please add at least one item to preview.', isError: true);
       return;
@@ -1800,14 +1950,15 @@ class _ProformaScreenState extends State<ProformaScreen> {
       text: itemToEdit?.discountPercent.toString() ?? '0',
     );
 
-    double totalGst =
-        (itemToEdit?.cgstPercent ?? 0) +
-        (itemToEdit?.sgstPercent ?? 0) +
-        (itemToEdit?.igstPercent ?? 0);
+    final totalGst =
+        itemToEdit?.nominalGstPercent ??
+        ((itemToEdit?.cgstPercent ?? 0) +
+            (itemToEdit?.sgstPercent ?? 0) +
+            (itemToEdit?.igstPercent ?? 0));
     final gstCtrl = TextEditingController(
-      text: itemToEdit != null
-          ? (totalGst > 0 ? totalGst.toString() : '18')
-          : '18',
+      text: itemToEdit == null
+          ? _defaultProductGst.toString()
+          : totalGst.toString(),
     );
 
     String currentId =
@@ -1889,20 +2040,11 @@ class _ProformaScreenState extends State<ProformaScreen> {
 
                                   uomCtrl.text = p['uom'] ?? 'Nos';
 
-                                  String currentGst = gstCtrl.text.trim();
-                                  if (currentGst.isEmpty ||
-                                      currentGst == '0' ||
-                                      currentGst == '18' ||
-                                      currentGst == '18.0') {
-                                    double pGst =
-                                        double.tryParse(
-                                          p['gstPercentage']?.toString() ??
-                                              p['tax']?.toString() ??
-                                              '18',
-                                        ) ??
-                                        18;
-                                    gstCtrl.text = pGst.toString();
-                                  }
+                                  gstCtrl.text =
+                                      (p['gstPercentage'] ??
+                                              p['tax'] ??
+                                              _defaultProductGst)
+                                          .toString();
                                   currentStock = p['stock'] ?? 0;
                                 });
                               }
@@ -1997,22 +2139,30 @@ class _ProformaScreenState extends State<ProformaScreen> {
                         gstCtrl,
                         'GST (%)',
                         keyboardType: TextInputType.number,
-                        hint: 'Default is 18%',
+                        hint:
+                            'Enter verified GST rate, including 0 if applicable',
                       ),
                       const SizedBox(height: 20),
                       ElevatedButton(
                         onPressed: () {
                           if (!formKey.currentState!.validate()) return;
 
-                          double gstVal =
-                              double.tryParse(gstCtrl.text.trim()) ?? 18.0;
-                          double cgst = 0, sgst = 0, igst = 0;
-                          if (_isInterState) {
-                            igst = gstVal;
-                          } else {
-                            cgst = gstVal / 2;
-                            sgst = gstVal / 2;
+                          final gstVal = double.tryParse(gstCtrl.text.trim());
+                          if (gstVal == null ||
+                              !gstVal.isFinite ||
+                              gstVal < 0 ||
+                              gstVal > 100) {
+                            _showSnack(
+                              'Enter a valid GST rate for this product.',
+                              isError: true,
+                            );
+                            return;
                           }
+                          final rates = proformaGstRates(
+                            treatment: _gstTreatment,
+                            interState: _isInterState,
+                            nominalRate: gstVal,
+                          );
 
                           final newItem = ProformaLocalItem(
                             id: currentId,
@@ -2028,10 +2178,12 @@ class _ProformaScreenState extends State<ProformaScreen> {
                                 double.tryParse(priceCtrl.text.trim()) ?? 0,
                             discountPercent:
                                 double.tryParse(discCtrl.text.trim()) ?? 0,
-                            cgstPercent: cgst,
-                            sgstPercent: sgst,
-                            igstPercent: igst,
+                            cgstPercent: rates.cgst,
+                            sgstPercent: rates.sgst,
+                            igstPercent: rates.igst,
                             availableStock: currentStock,
+                            nominalGstPercent: gstVal,
+                            isUtgst: _useUtgst,
                           );
 
                           setState(() {
@@ -2336,7 +2488,9 @@ class _ProformaScreenState extends State<ProformaScreen> {
                                     _customerStateController,
                                     'State *',
                                     validator: (v) =>
-                                        v!.isEmpty ? 'Required' : null,
+                                        _requiresState && _billingState.isEmpty
+                                        ? 'Enter customer state or GSTIN'
+                                        : null,
                                   ),
                                 ),
                                 const SizedBox(width: 10),
@@ -2558,6 +2712,63 @@ class _ProformaScreenState extends State<ProformaScreen> {
                                 ),
                               ),
                             ),
+                            ExpansionTile(
+                              tilePadding: EdgeInsets.zero,
+                              title: const Text('Advanced invoice options'),
+                              initiallyExpanded:
+                                  _gstTreatment != 'Domestic' ||
+                                  _placeOfSupplyController.text.isNotEmpty,
+                              children: [
+                                DropdownButtonFormField<String>(
+                                  initialValue: _gstTreatment,
+                                  decoration: const InputDecoration(
+                                    labelText: 'GST treatment',
+                                    border: OutlineInputBorder(),
+                                  ),
+                                  items: _gstTreatments
+                                      .map(
+                                        (value) => DropdownMenuItem(
+                                          value: value,
+                                          child: Text(value),
+                                        ),
+                                      )
+                                      .toList(),
+                                  onChanged: (value) {
+                                    if (value != null) {
+                                      _gstTreatment = value;
+                                      _merchantConfirmed = false;
+                                      _recalculateTaxes();
+                                    }
+                                  },
+                                ),
+                                const SizedBox(height: 12),
+                                TextFormField(
+                                  controller: _placeOfSupplyController,
+                                  decoration: InputDecoration(
+                                    labelText: 'Place of supply override',
+                                    hintText: _billingState,
+                                    helperText:
+                                        'Automatic from customer GSTIN or state. Change only when the actual place of supply differs.',
+                                  ),
+                                ),
+                                if (_merchantExporter) ...[
+                                  CheckboxListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    value: _merchantConfirmed,
+                                    onChanged: (value) => setState(
+                                      () => _merchantConfirmed = value ?? false,
+                                    ),
+                                    title: const Text(
+                                      'Registered merchant exporter eligibility and export documentation confirmed',
+                                    ),
+                                    subtitle: const Text(
+                                      'Concessional supplies under Notifications 40/2017-CT (Rate) and 41/2017-IT (Rate), subject to applicable conditions.',
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            const SizedBox(height: 12),
                             if (_items.isEmpty)
                               Padding(
                                 padding: const EdgeInsets.all(20),
@@ -2677,11 +2888,32 @@ class _ProformaScreenState extends State<ProformaScreen> {
                                       _cachedTaxableAmount,
                                       bold: true,
                                     ),
-                                    if (!_isInterState) ...[
-                                      _calcRow('CGST', _cachedCgst),
-                                      _calcRow('SGST', _cachedSgst),
+                                    if (_withoutIgst) ...[
+                                      _calcRow('GST (without IGST)', 0),
+                                    ] else if (!_useIgst) ...[
+                                      _calcRow(
+                                        _merchantExporter
+                                            ? 'CGST (0.05%)'
+                                            : 'CGST',
+                                        _cachedCgst,
+                                      ),
+                                      _calcRow(
+                                        _useUtgst
+                                            ? (_merchantExporter
+                                                  ? 'UTGST (0.05%)'
+                                                  : 'UTGST')
+                                            : (_merchantExporter
+                                                  ? 'SGST (0.05%)'
+                                                  : 'SGST'),
+                                        _cachedSgst,
+                                      ),
                                     ] else ...[
-                                      _calcRow('IGST', _cachedIgst),
+                                      _calcRow(
+                                        _merchantExporter
+                                            ? 'IGST (0.1%)'
+                                            : 'IGST',
+                                        _cachedIgst,
+                                      ),
                                     ],
                                     if (_cachedRoundOff != 0)
                                       _calcRow('Round Off', _cachedRoundOff),
@@ -2712,23 +2944,61 @@ class _ProformaScreenState extends State<ProformaScreen> {
                               'Payment Structure',
                               Icons.account_balance_wallet_outlined,
                             ),
+                            SegmentedButton<bool>(
+                              segments: const [
+                                ButtonSegment(
+                                  value: false,
+                                  label: Text('Percentage (%)'),
+                                ),
+                                ButtonSegment(
+                                  value: true,
+                                  label: Text('Fixed amount (₹)'),
+                                ),
+                              ],
+                              selected: {_fixedAdvance},
+                              onSelectionChanged: (selection) {
+                                _fixedAdvance = selection.first;
+                                _fixedAdvanceAmount = _advanceAmount;
+                                _advancePercentController.text =
+                                    (_fixedAdvance
+                                            ? _advanceAmount
+                                            : _advancePercent)
+                                        .toStringAsFixed(2);
+                                _calculateTotals();
+                              },
+                            ),
+                            const SizedBox(height: 12),
                             Row(
                               children: [
                                 Expanded(
-                                  child: _buildItemTextField(
-                                    _advancePercentController,
-                                    'Advance %',
-                                    keyboardType: TextInputType.number,
-                                    onChanged: (v) {
-                                      double adv = double.tryParse(v) ?? 0;
-                                      if (adv > 100) adv = 100;
-                                      setState(() {
-                                        _advancePercent = adv;
-                                        _balancePercent = 100 - adv;
-                                        _balancePercentController.text =
-                                            _balancePercent.toString();
-                                        _calculateTotals();
-                                      });
+                                  child: TextFormField(
+                                    controller: _advancePercentController,
+                                    decoration: InputDecoration(
+                                      labelText: _fixedAdvance
+                                          ? 'Advance amount (₹)'
+                                          : 'Advance %',
+                                      errorText: _paymentError,
+                                      border: const OutlineInputBorder(),
+                                    ),
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                          decimal: true,
+                                        ),
+                                    onChanged: (value) {
+                                      final parsed = double.tryParse(value);
+                                      if (parsed != null &&
+                                          parsed.isFinite &&
+                                          parsed >= 0) {
+                                        if (_fixedAdvance) {
+                                          _fixedAdvanceAmount = parsed;
+                                        } else {
+                                          _advancePercent = parsed.clamp(
+                                            0.0,
+                                            100.0,
+                                          );
+                                        }
+                                      }
+                                      _calculateTotals();
                                     },
                                   ),
                                 ),
@@ -2738,17 +3008,17 @@ class _ProformaScreenState extends State<ProformaScreen> {
                                     controller: _balancePercentController,
                                     readOnly: true,
                                     decoration: InputDecoration(
-                                      labelText: 'Balance %',
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      isDense: true,
-                                      filled: true,
-                                      fillColor: Colors.grey.shade100,
+                                      labelText: _fixedAdvance
+                                          ? 'Balance amount (₹)'
+                                          : 'Balance %',
+                                      border: const OutlineInputBorder(),
                                     ),
                                   ),
                                 ),
                               ],
+                            ),
+                            Text(
+                              'Advance ₹${_advanceAmount.toStringAsFixed(2)} (${_advancePercent.toStringAsFixed(2)}%)  •  Balance ₹${_balanceAmount.toStringAsFixed(2)} (${_balancePercent.toStringAsFixed(2)}%)',
                             ),
                             const SizedBox(height: 12),
                             SwitchListTile(

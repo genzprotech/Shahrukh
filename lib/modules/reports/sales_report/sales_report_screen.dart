@@ -9,6 +9,7 @@ import 'package:file_picker/file_picker.dart';
 import 'sales_report_controller.dart';
 import 'sales_report_details.dart';
 import 'sales_intelligence_screen.dart';
+import 'yearly_comparison_screen.dart';
 
 class SalesReportScreen extends StatelessWidget {
   final String companyId;
@@ -42,7 +43,7 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 5, vsync: this);
+    _tabController = TabController(length: 6, vsync: this);
   }
 
   @override
@@ -95,6 +96,7 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
                 Tab(text: 'Customers'),
                 Tab(text: 'Products'),
                 Tab(text: 'Intelligence'),
+                Tab(text: 'Yearly Comparison'),
               ],
             ),
           ),
@@ -141,6 +143,9 @@ class _SalesReportScreenContentState extends State<_SalesReportScreenContent>
                         ),
                         SalesIntelligenceScreen(
                           controller: controller,
+                          companyId: widget.companyId,
+                        ),
+                        YearlyComparisonScreen(
                           companyId: widget.companyId,
                         ),
                       ],

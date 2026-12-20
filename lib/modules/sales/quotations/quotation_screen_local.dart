@@ -78,6 +78,37 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
   bool _isUserChangingAddress = false;
   String? _errorMessage;
   bool _isInterState = false;
+  bool _isExportQuotation = false;
+  String _currency = 'INR';
+  static const List<String> _supportedCurrencies = [
+    'INR', 'USD', 'EUR', 'GBP', 'AED', 'SAR', 'SGD', 'AUD', 'CAD', 'JPY',
+  ];
+  static const Map<String, String> _currencySymbols = {
+    'INR': 'Rs. ',
+    'USD': 'US. \$ ',
+    'EUR': 'EUR ',
+    'GBP': 'GBP ',
+    'AED': 'AED ',
+    'SAR': 'SAR ',
+    'SGD': 'SGD ',
+    'AUD': 'AUD ',
+    'CAD': 'CAD ',
+    'JPY': 'JPY ',
+  };
+
+  void _applyExportTerms() {
+    _dynamicTerms = [
+      TermRow(title: 'Payment', value: '100% advance through bank by way of TT'),
+      TermRow(title: 'Transportation', value: 'Extra at actual'),
+      TermRow(title: 'Delivery', value: 'Within 4 - 8 weeks from the date of receipt of your confirmed order'),
+      TermRow(title: 'Inspection', value: 'At our Mumbai Works. ( SASO Charges, Third party inspection if required or legalisation charges will be to your account)'),
+      TermRow(title: 'Warranty', value: '1 Year on Power Source only.'),
+      TermRow(title: 'Validity', value: '30 days from date of quotation.'),
+      TermRow(title: 'Price', value: 'Ex-works Mumbai'),
+      TermRow(title: 'Sea worthy wooden case', value: 'Standard packaging suitable for safe transportation and handling is included in the quoted price. Wooden packing will be extra at actual'),
+      TermRow(title: 'Remarks', value: 'All above price are discounted'),
+    ];
+  }
   bool _isReadOnly = false;
   int _currentVersion = 1;
 
@@ -2415,6 +2446,9 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
             : _contactMobileSnapshot,
         'gstNo': _gstController.text.trim(),
         'isInterState': _isInterState,
+      'isExport': _isExportQuotation,
+      'currency': _currency,
+      'currencySymbol': _currencySymbols[_currency] ?? 'Rs. ',
         'customerState': _customerState,
         'inquiryId': _hasLinkedInquiry ? (_linkedInquiryId ?? '') : '',
         'inquiryNumber': _hasLinkedInquiry ? (_linkedInquiryNumber ?? '') : '',
@@ -2829,6 +2863,9 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
         'customerGSTIN': _gstController.text.trim(),
         'customerGstNo': _gstController.text.trim(),
         'isInterState': _isInterState,
+      'isExport': _isExportQuotation,
+      'currency': _currency,
+      'currencySymbol': _currencySymbols[_currency] ?? 'Rs. ',
         'customerState': _customerState,
         'inquiryId': _hasLinkedInquiry ? (_linkedInquiryId ?? '') : '',
         'inquiryNumber': _hasLinkedInquiry ? (_linkedInquiryNumber ?? '') : '',
@@ -3076,6 +3113,9 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
           ? _customerPrimaryStateSnapshot
           : _customerState,
       'isInterState': _isInterState,
+      'isExport': _isExportQuotation,
+      'currency': _currency,
+      'currencySymbol': _currencySymbols[_currency] ?? 'Rs. ',
       'totalSubtotal': _cachedSubtotal,
       'totalItemDiscount': _cachedItemDiscount,
       'globalDiscountPercent': _globalDiscountPercent,
@@ -5550,7 +5590,7 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
             ),
           ),
           Text(
-            '₹${amount.toStringAsFixed(2)}',
+            '${_currency == 'INR' ? '₹' : (_currencySymbols[_currency] ?? 'US. \$ ')}${amount.toStringAsFixed(2)}',
             style: TextStyle(
               fontWeight: bold ? FontWeight.bold : FontWeight.w600,
               fontSize: size,
@@ -6404,7 +6444,7 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
                                                             ),
                                                           ),
                                                           Text(
-                                                            '₹${item.totalAmount.toStringAsFixed(2)}',
+                                                            '${_currency == 'INR' ? '₹' : (_currencySymbols[_currency] ?? 'US. \$ ')}${item.totalAmount.toStringAsFixed(2)}',
                                                             style: const TextStyle(
                                                               fontWeight:
                                                                   FontWeight
@@ -6974,11 +7014,13 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
                                       _cachedTaxableAmount,
                                       bold: true,
                                     ),
-                                    if (!_isInterState) ...[
-                                      _calcRow('CGST', _cachedCgst),
-                                      _calcRow('SGST', _cachedSgst),
-                                    ] else ...[
-                                      _calcRow('IGST', _cachedIgst),
+                                    if (!_isExportQuotation) ...[
+                                      if (!_isInterState) ...[
+                                        _calcRow('CGST', _cachedCgst),
+                                        _calcRow('SGST', _cachedSgst),
+                                      ] else ...[
+                                        _calcRow('IGST', _cachedIgst),
+                                      ],
                                     ],
                                     if (_cachedRoundOff != 0)
                                       _calcRow('Round Off', _cachedRoundOff),
@@ -7004,7 +7046,38 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (!_isReadOnly)
+                            if (!_isReadOnly) ...[
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: SwitchListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      title: const Text(
+                                        'Export Quotation (No GST)',
+                                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                                      ),
+                                      value: _isExportQuotation,
+                                      onChanged: (v) => setState(() {
+                                        _isExportQuotation = v;
+                                        if (v) {
+                                          if (_currency == 'INR') _currency = 'USD';
+                                          _applyExportTerms();
+                                        }
+                                      }),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  DropdownButton<String>(
+                                    value: _currency,
+                                    items: _supportedCurrencies
+                                        .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                                        .toList(),
+                                    onChanged: (v) {
+                                      if (v != null) setState(() => _currency = v);
+                                    },
+                                  ),
+                                ],
+                              ),
                               SwitchListTile(
                                 contentPadding: EdgeInsets.zero,
                                 title: const Text(
@@ -7015,6 +7088,7 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
                                 onChanged: (v) =>
                                     setState(() => _packingChargesExtra = v),
                               ),
+                            ],
                             const Divider(height: 10),
                             _buildSectionHeader(
                               'Terms & Conditions',
@@ -7229,7 +7303,7 @@ class _QuotationScreenLocalState extends State<QuotationScreenLocal> {
                           ),
                         ),
                         Text(
-                          '₹ ${_cachedFinalTotal.toStringAsFixed(2)}',
+                          '${_currency == 'INR' ? '₹' : (_currencySymbols[_currency] ?? 'US. \$ ')} ${_cachedFinalTotal.toStringAsFixed(2)}',
                           style: const TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,

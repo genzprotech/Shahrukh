@@ -42,7 +42,11 @@ class QuikApp extends StatelessWidget {
       animation: QuikThemeController.instance,
       builder: (context, _) {
         return MaterialApp(
-          title: kAppName,
+          title:
+              kIsWeb &&
+                  (Uri.base.host == 'localhost' || Uri.base.host == '127.0.0.1')
+              ? '$kAppName - LOCAL'
+              : kAppName,
           debugShowCheckedModeBanner: false,
           theme: buildQuikLightTheme(),
           darkTheme: buildQuikDarkTheme(),

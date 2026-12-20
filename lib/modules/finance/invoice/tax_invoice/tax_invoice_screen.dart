@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
+import '../../proforma_invoice/proforma_gst.dart';
 
 /// ------------------------------------------------------------------------
 /// SINGLE SOURCE OF TRUTH FOR ADMIN ROLE CHECK
@@ -19,7 +20,7 @@ bool isAdminRole(String? role) {
 /// Prevents full screen rebuilds on every keystroke.
 /// ------------------------------------------------------------------------
 class InvoiceTotals {
-  double totalQty = 0, totalTaxable = 0, totalCgst = 0, totalSgst = 0, totalIgst = 0;
+  double totalQty = 0, totalTaxable = 0, totalCgst = 0, totalSgst = 0, totalIgst = 0, totalUtgst = 0;
   double totalGst = 0, grandTotal = 0, roundOff = 0;
   String amountInWords = "Zero Rupees Only";
 }
@@ -163,6 +164,17 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
   String _sellerGstin = '';
   String _sellerName = '';
   bool _isInterState = false;
+  String _gstTreatment = 'Domestic';
+  static const _gstTreatments = ['Domestic', merchantExporterTreatment, 'Export - with IGST', 'Export - without IGST', 'SEZ - with IGST', 'SEZ - without IGST'];
+  bool _merchantConfirmed = false;
+  String get _billingState => registeredGstState(_billToGstinCtrl.text, _billToStateCtrl.text);
+  String get _effectiveSupplyState => _placeOfSupplyCtrl.text.trim().isNotEmpty ? _placeOfSupplyCtrl.text.trim() : _billingState;
+  String get _registeredSellerState => registeredGstState(_sellerGstin, _sellerState);
+  bool get _merchantExporter => _gstTreatment == merchantExporterTreatment;
+  bool get _requiresState => _gstTreatment == 'Domestic' || _merchantExporter;
+  bool get _useIgst => _isInterState || !_requiresState;
+  bool get _useUtgst => !_useIgst && isUtgstState(gstStateKey(_registeredSellerState));
+
   List<_InvoiceItem> _items = [];
   bool _isSaving = false;
 
@@ -190,6 +202,8 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
     });
 
     _placeOfSupplyCtrl.addListener(_updateGstType);
+    _billToGstinCtrl.addListener(() { _merchantConfirmed = false; _updateGstType(); });
+    _billToStateCtrl.addListener(_updateGstType);
     _freightCtrl.addListener(_debouncedCalculateTotals);
     _packingCtrl.addListener(_debouncedCalculateTotals);
     _otherChargesCtrl.addListener(_debouncedCalculateTotals);
@@ -322,7 +336,7 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
     }
   }
 
-  String _getStateCode(String stateName) => _stateNameToCode[stateName.trim().toLowerCase()] ?? '';
+  String _getStateCode(String stateName) { final code = gstStateKey(stateName); return RegExp(r'^\d{2}$').hasMatch(code) ? code : (_stateNameToCode[stateName.trim().toLowerCase()] ?? ''); }
 
   Future<void> _fetchCompanyDetails() async {
     try {
@@ -331,8 +345,8 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
         final data = doc.data()!;
         setState(() {
           _sellerName = data['companyName'] ?? '';
-          _sellerState = data['state'] ?? 'Maharashtra';
-          _sellerGstin = data['gst'] ?? '';
+          _sellerState = (data['state'] ?? (widget.companyId == 'memco-demo' ? 'Maharashtra' : '')).toString();
+          _sellerGstin = (data['gst'] ?? data['gstNo'] ?? data['gstin'] ?? '').toString();
           _bankNameCtrl.text = data['bankName'] ?? '';
           _bankAccNoCtrl.text = data['accountNumber'] ?? '';
           _ifscCtrl.text = data['ifscCode'] ?? '';
@@ -437,7 +451,7 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
       if (_billToStateCtrl.text.isEmpty && state.isNotEmpty) {
         _billToStateCtrl.text = state;
         _billToStateCodeCtrl.text = _getStateCode(state);
-        _placeOfSupplyCtrl.text = state;
+        _placeOfSupplyCtrl.clear();
       }
       if (_billToAddressCtrl.text.isEmpty && address.isNotEmpty) _billToAddressCtrl.text = address;
       if (_billToContactPersonCtrl.text.isEmpty && contactName.isNotEmpty) _billToContactPersonCtrl.text = contactName;
@@ -460,10 +474,10 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
 
     if (isBillTo) {
       _billToAddressCtrl.text = combinedAddress;
-      _billToStateCtrl.text = stateName;
+      _billToStateCtrl.text = registeredGstState(gst, stateName);
       _billToStateCodeCtrl.text = stateCode;
       _billToGstinCtrl.text = gst;
-      _placeOfSupplyCtrl.text = stateName;
+      _placeOfSupplyCtrl.clear();
       _updateGstType();
     } else {
       _shipToAddressCtrl.text = combinedAddress;
@@ -503,10 +517,11 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
   }
 
   void _updateGstType() {
-    final pos = _placeOfSupplyCtrl.text.trim().toLowerCase();
-    final seller = _sellerState.toLowerCase();
-    setState(() => _isInterState = (pos.isNotEmpty && pos != seller));
-    _debouncedCalculateTotals();
+    final pos = gstStateKey(_effectiveSupplyState);
+    final seller = gstStateKey(_registeredSellerState);
+    if (!mounted) return;
+    setState(() => _isInterState = pos.isNotEmpty && seller.isNotEmpty && pos != seller);
+    _calculateTotals();
   }
 
   void _applyProductToRow(int index, Map<String, dynamic> productData) {
@@ -554,7 +569,7 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
       _items[index].gstCtrl.text = (productData['gstPercentage'] ?? 18).toString();
 
       _items[index].isExpanded = true; // Auto-expand row on selection to show Info Panel
-      _items[index].updateCalculations(_isInterState);
+      _items[index].updateCalculations(_useIgst, treatment: _gstTreatment, useUtgst: _useUtgst);
       _debouncedCalculateTotals();
     });
   }
@@ -584,7 +599,7 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
                       setState(() {
                         _items[existingIndex].qty += 1.0;
                         _items[existingIndex].qtyCtrl.text = _items[existingIndex].qty.toString();
-                        _items[existingIndex].updateCalculations(_isInterState);
+                        _items[existingIndex].updateCalculations(_useIgst, treatment: _gstTreatment, useUtgst: _useUtgst);
                         _items[index].clear();
                         _debouncedCalculateTotals();
                       });
@@ -643,7 +658,7 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
       newItem.discCtrl.text = oldItem.discCtrl.text;
       newItem.gstCtrl.text = oldItem.gstCtrl.text;
 
-      newItem.updateCalculations(_isInterState);
+      newItem.updateCalculations(_useIgst, treatment: _gstTreatment, useUtgst: _useUtgst);
       _items.insert(index + 1, newItem);
     });
     _debouncedCalculateTotals();
@@ -663,15 +678,16 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
     final totals = InvoiceTotals();
 
     for (var item in _items) {
-      item.updateCalculations(_isInterState);
+      item.updateCalculations(_useIgst, treatment: _gstTreatment, useUtgst: _useUtgst);
       totals.totalQty += item.qty;
       totals.totalTaxable += item.taxableValue;
       totals.totalCgst += item.cgstAmt;
       totals.totalSgst += item.sgstAmt;
+      totals.totalUtgst += item.utgstAmt;
       totals.totalIgst += item.igstAmt;
     }
 
-    totals.totalGst = totals.totalCgst + totals.totalSgst + totals.totalIgst;
+    totals.totalGst = totals.totalCgst + totals.totalSgst + totals.totalIgst + totals.totalUtgst;
 
     double freight = _parse(_freightCtrl.text);
     double packing = _parse(_packingCtrl.text);
@@ -704,6 +720,14 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
   }
 
   Future<void> _submitInvoice(String status) async {
+    if (_requiresState && (gstStateKey(_registeredSellerState).isEmpty || gstStateKey(_effectiveSupplyState).isEmpty)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Confirm supplier state and place of supply.'))); return;
+    }
+    if (_merchantExporter && (!_merchantConfirmed || !RegExp(r'^[0-9]{2}[A-Z0-9]{13}$').hasMatch(_billToGstinCtrl.text.trim().toUpperCase()))) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Confirm merchant exporter eligibility and registered GSTIN.'))); return;
+    }
+    _debounceTimer?.cancel();
+    _calculateTotals();
     final shouldDeductStock = status == 'FINAL';
 
     if (_selectedCustomerId == null || _selectedCustomerId!.isEmpty) {
@@ -727,6 +751,10 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
       if (item.productId == null) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Item ${i+1}: Please select a valid product from the dropdown.'), backgroundColor: Colors.red));
         return;
+      }
+      final nominalRate = double.tryParse(item.gstCtrl.text.trim());
+      if (nominalRate == null || !nominalRate.isFinite || nominalRate < 0 || nominalRate > 100) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Item ${i+1}: Enter a valid GST rate.'))); return;
       }
       if (item.qty <= 0) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Item ${i+1}: Quantity must be > 0'), backgroundColor: Colors.red));
@@ -828,7 +856,7 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
                 'productId': pId, 'productName': item.productCtrl.text.trim(), 'sku': item.sku, 'itemCode': item.itemCode,
                 'customerId': _selectedCustomerId, 'customerName': _selectedCustomerName,
                 'quantity': item.qty, 'unitPrice': item.rate, 'taxableAmount': item.taxableValue,
-                'gstAmount': item.cgstAmt + item.sgstAmt + item.igstAmt, 'totalAmount': item.lineTotal,
+                'gstAmount': item.cgstAmt + item.sgstAmt + item.igstAmt + item.utgstAmt, 'totalAmount': item.lineTotal,
                 'beforeStock': beforeStock, 'afterStock': afterStock,
                 'createdAt': FieldValue.serverTimestamp(), 'createdBy': widget.userUid,
                 'updatedAt': FieldValue.serverTimestamp(), 'updatedBy': widget.userUid,
@@ -846,23 +874,23 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
           'trackInventory': i.trackInventory, 'hsnCode': i.hsnCtrl.text.trim(), 'uom': i.uomCtrl.text.trim(),
           'quantity': i.qty, 'unitPrice': i.rate, 'rate': i.rate, 'discountPercent': i.discPct,
           'taxableAmount': i.taxableValue, 'taxableValue': i.taxableValue,
-          'gstPercentage': i.gstPct, 'gstPercent': i.gstPct, 'cgstPercent': i.cgstPct, 'cgstAmount': i.cgstAmt,
-          'sgstPercent': i.sgstPct, 'sgstAmount': i.sgstAmt, 'igstPercent': i.igstPct, 'igstAmount': i.igstAmt,
-          'gstAmount': i.cgstAmt + i.sgstAmt + i.igstAmt, 'totalAmount': i.lineTotal, 'lineTotal': i.lineTotal,
+          'nominalGstPercent': i.gstPct, 'gstPercentage': i.cgstPct + i.sgstPct + i.igstPct + i.utgstPct, 'gstPercent': i.cgstPct + i.sgstPct + i.igstPct + i.utgstPct, 'cgstPercent': i.cgstPct, 'cgstAmount': i.cgstAmt,
+          'sgstPercent': i.sgstPct, 'sgstAmount': i.sgstAmt, 'utgstPercent': i.utgstPct, 'utgstAmount': i.utgstAmt, 'igstPercent': i.igstPct, 'igstAmount': i.igstAmt,
+          'gstAmount': i.cgstAmt + i.sgstAmt + i.igstAmt + i.utgstAmt, 'totalAmount': i.lineTotal, 'lineTotal': i.lineTotal,
         }).toList();
 
         final data = {
           'id': invoiceRef.id, 'companyId': widget.companyId, 'invoiceType': 'DOMESTIC', 'status': status,
           'invoiceNumber': finalInvoiceNo, 'prefix': _invoicePrefix, 'sequenceNo': int.tryParse(finalSeqStr) ?? 0, 'financialYear': _financialYear,
-          'invoiceDate': _selectedInvoiceDate.toIso8601String(), 'isInterState': _isInterState, 'reverseCharge': _reverseCharge,
-          'dateOfSupply': _selectedSupplyDate?.toIso8601String(), 'placeOfSupply': _placeOfSupplyCtrl.text.trim(),
+          'invoiceDate': _selectedInvoiceDate.toIso8601String(), 'isInterState': _useIgst, 'isUtgst': _useUtgst, 'gstTreatment': _gstTreatment, 'supplierState': _registeredSellerState, 'merchantExporterConfirmed': _merchantExporter && _merchantConfirmed, 'reverseCharge': _reverseCharge,
+          'dateOfSupply': _selectedSupplyDate?.toIso8601String(), 'placeOfSupply': _gstTreatment.startsWith('Export') && _placeOfSupplyCtrl.text.trim().isEmpty ? 'Outside India' : _effectiveSupplyState, 'placeOfSupplyOverride': _placeOfSupplyCtrl.text.trim(),
           'ewayBillNumber': _ewayBillNoCtrl.text.trim(), 'ewayBillDate': _ewayBillDateCtrl.text.trim(),
           'irn': _irnCtrl.text.trim(), 'ackNo': _ackNoCtrl.text.trim(), 'ackDate': _ackDateCtrl.text.trim(),
           'customerId': _selectedCustomerId, 'customerName': _selectedCustomerName, 'customerCode': _selectedCustomerCode,
           'billToAddressId': _selectedBillToAddress?['id'], 'billToAddressType': _selectedBillToAddress?['type'],
           'billToAddressSnapshot': _selectedBillToAddress, 'billToContactId': _selectedBillToContact?['id'],
           'billToName': _billToCustomerCtrl.text.trim(), 'billToGstin': _billToGstinCtrl.text.trim(),
-          'billToAddress': _billToAddressCtrl.text.trim(), 'billToState': _billToStateCtrl.text.trim(), 'billToStateCode': _billToStateCodeCtrl.text.trim(),
+          'billToAddress': _billToAddressCtrl.text.trim(), 'billToState': _billingState, 'billToStateCode': gstStateKey(_billingState),
           'billToContactPerson': _billToContactPersonCtrl.text.trim(), 'billToDesignation': _billToDesignationCtrl.text.trim(),
           'billToEmail': _billToEmailCtrl.text.trim(), 'billToMobile': _billToMobileCtrl.text.trim(),
           'poNumber': _poNumberCtrl.text.trim(), 'poDate': _poDateCtrl.text.trim(),
@@ -888,7 +916,7 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
           },
           'items': itemsData,
           'totals': {
-            'totalQuantity': totals.totalQty, 'totalTaxable': totals.totalTaxable, 'totalCgst': totals.totalCgst, 'totalSgst': totals.totalSgst, 'totalIgst': totals.totalIgst,
+            'totalQuantity': totals.totalQty, 'totalTaxable': totals.totalTaxable, 'totalCgst': totals.totalCgst, 'totalSgst': totals.totalSgst, 'totalUtgst': totals.totalUtgst, 'totalIgst': totals.totalIgst,
             'totalGst': totals.totalGst, 'freight': _parse(_freightCtrl.text), 'packing': _parse(_packingCtrl.text),
             'otherCharges': _parse(_otherChargesCtrl.text), 'roundOff': totals.roundOff, 'grandTotal': totals.grandTotal, 'amountInWords': totals.amountInWords,
           },
@@ -909,7 +937,7 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
           transaction.set(_db.collection('companies').doc(widget.companyId).collection('outstanding_ledger').doc(invoiceRef.id), {
             'invoiceId': invoiceRef.id, 'customerId': _selectedCustomerId, 'customerName': _selectedCustomerName,
             'invoiceNumber': finalInvoiceNo, 'invoiceDate': _selectedInvoiceDate.toIso8601String(),
-            'dueDate': _calculateDueDate().toIso8601String(), 'invoiceType': 'DOMESTIC',
+            'dueDate': _calculateDueDate().toIso8601String(), 'invoiceType': 'DOMESTIC', 'gstTreatment': _gstTreatment,
             'currency': 'INR', 'exchangeRate': 1.0, 'totalAmount': totals.grandTotal, 'amountReceived': 0.0,
             'amountOutstanding': totals.grandTotal, 'baseTotalAmount': totals.grandTotal, 'baseAmountReceived': 0.0,
             'baseAmountOutstanding': totals.grandTotal, 'status': 'UNPAID',
@@ -1076,7 +1104,12 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
         children: [
           _buildInvoiceNumberField(),
           _buildField('Invoice Date', _invoiceDateCtrl, width: 220, icon: Icons.calendar_today, readOnly: true, onTap: () => _selectDate(_invoiceDateCtrl, initialDate: _selectedInvoiceDate, onSelect: (d) => setState(() { _selectedInvoiceDate = d; _financialYear = _calculateFinancialYear(d); _fetchProvisionalSequence(); }))),
-          _buildField('Place of Supply', _placeOfSupplyCtrl, width: 220, readOnly: true),
+          SizedBox(width: 380, child: ExpansionTile(title: const Text('Advanced invoice options'), tilePadding: EdgeInsets.zero, children: [
+          SizedBox(width: 360, child: DropdownButtonFormField<String>(initialValue: _gstTreatment, isExpanded: true, decoration: const InputDecoration(labelText: 'GST treatment', border: OutlineInputBorder()), items: _gstTreatments.map((value) => DropdownMenuItem(value: value, child: Text(value))).toList(), onChanged: (value) { if (value != null) { setState(() { _gstTreatment = value; _merchantConfirmed = false; }); _updateGstType(); } })),
+          const SizedBox(height: 8),
+          _buildField('Place of supply override', _placeOfSupplyCtrl),
+          if (_merchantExporter) SizedBox(width: 400, child: CheckboxListTile(value: _merchantConfirmed, onChanged: (value) => setState(() => _merchantConfirmed = value ?? false), title: const Text('Confirm registered merchant exporter eligibility and export documentation (0.1%)'))),
+          ])),
           _buildField('Date of Supply', _dateOfSupplyCtrl, width: 220, icon: Icons.calendar_today, readOnly: true, onTap: () => _selectDate(_dateOfSupplyCtrl, initialDate: _selectedSupplyDate, onSelect: (d) => setState(() => _selectedSupplyDate = d))),
           SizedBox(width: 220, child: CheckboxListTile(title: const Text('Reverse Charge', style: TextStyle(fontSize: 13)), value: _reverseCharge, onChanged: (val) => setState(() => _reverseCharge = val ?? false), controlAffinity: ListTileControlAffinity.leading, contentPadding: EdgeInsets.zero, dense: true)),
         ],
@@ -1284,7 +1317,7 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
               Expanded(flex: 1, child: Text('Stock', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
               Expanded(flex: 1, child: Text('Qty', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
               Expanded(flex: 1, child: Text('Rate', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
-              Expanded(flex: 1, child: Text('GST%', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
+              Expanded(flex: 1, child: Text('Base GST%', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
               Expanded(flex: 1, child: Text('Total', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12), textAlign: TextAlign.right)),
               SizedBox(width: 60),
             ]),
@@ -1299,7 +1332,9 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
                 key: ValueKey(item.rowId),
                 index: index,
                 item: item,
-                isInterState: _isInterState,
+                isInterState: _useIgst,
+                gstTreatment: _gstTreatment,
+                useUtgst: _useUtgst,
                 onProductSelected: (res) => _onProductSelected(index, res),
                 onRemove: () => _removeItem(item),
                 onDuplicate: () => _duplicateItem(item),
@@ -1343,7 +1378,7 @@ class _TaxInvoiceScreenState extends State<TaxInvoiceScreen> {
                 _SummaryRow(label: 'Total Quantity', value: totals.totalQty.toStringAsFixed(2)),
                 _SummaryRow(label: 'Total Taxable Value', value: '₹${fmt.format(totals.totalTaxable)}'), const Divider(),
                 _SummaryRow(label: 'Total CGST', value: '₹${fmt.format(totals.totalCgst)}'),
-                _SummaryRow(label: 'Total SGST', value: '₹${fmt.format(totals.totalSgst)}'),
+                if (_useUtgst) _SummaryRow(label: 'Total UTGST', value: '₹${fmt.format(totals.totalUtgst)}') else _SummaryRow(label: 'Total SGST', value: '₹${fmt.format(totals.totalSgst)}'),
                 _SummaryRow(label: 'Total IGST', value: '₹${fmt.format(totals.totalIgst)}'),
                 _SummaryRow(label: 'Total GST Amount', value: '₹${fmt.format(totals.totalGst)}', boldValue: true), const Divider(),
                 Row(children: [const Expanded(child: Text('Freight Charges', style: TextStyle(fontSize: 13))), SizedBox(width: 100, child: _buildTableField(_freightCtrl, '0.00', isNumber: true, alignRight: true))]), const SizedBox(height: 8),
@@ -1409,6 +1444,8 @@ class _InvoiceRowWidget extends StatefulWidget {
   final int index;
   final _InvoiceItem item;
   final bool isInterState;
+  final String gstTreatment;
+  final bool useUtgst;
   final Function(Map<String, dynamic>) onProductSelected;
   final VoidCallback onRemove;
   final VoidCallback onDuplicate;
@@ -1419,6 +1456,8 @@ class _InvoiceRowWidget extends StatefulWidget {
     required this.index,
     required this.item,
     required this.isInterState,
+    required this.gstTreatment,
+    required this.useUtgst,
     required this.onProductSelected,
     required this.onRemove,
     required this.onDuplicate,
@@ -1450,7 +1489,7 @@ class _InvoiceRowWidgetState extends State<_InvoiceRowWidget> {
 
   void _onFieldChanged() {
     setState(() {
-      widget.item.updateCalculations(widget.isInterState);
+      widget.item.updateCalculations(widget.isInterState, treatment: widget.gstTreatment, useUtgst: widget.useUtgst);
     });
     widget.onTotalsChange();
   }
@@ -1503,7 +1542,7 @@ class _InvoiceRowWidgetState extends State<_InvoiceRowWidget> {
                 const SizedBox(width: 12),
                 Expanded(flex: 1, child: TextFormField(controller: item.rateCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.all(8), border: OutlineInputBorder()))),
                 const SizedBox(width: 12),
-                Expanded(flex: 1, child: TextFormField(controller: item.gstCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.all(8), border: OutlineInputBorder()))),
+                Expanded(flex: 1, child: TextFormField(controller: item.gstCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.all(8), border: OutlineInputBorder()))),
                 const SizedBox(width: 12),
                 Expanded(flex: 1, child: Text(item.lineTotal.toStringAsFixed(2), textAlign: TextAlign.right, style: const TextStyle(fontWeight: FontWeight.bold))),
                 const SizedBox(width: 12),
@@ -1588,7 +1627,7 @@ class _InvoiceRowWidgetState extends State<_InvoiceRowWidget> {
                           _buildInfoText('SKU', item.sku),
                           _buildInfoText('Item Code', item.itemCode),
                           _buildInfoText('HSN', item.hsnCtrl.text),
-                          _buildInfoText('GST', '${item.gstCtrl.text}%'),
+                          _buildInfoText('Applied GST', '${item.cgstPct + item.sgstPct + item.igstPct + item.utgstPct}%'),
                           _buildInfoText('UOM', item.uomCtrl.text),
                           _buildInfoText('Current Stock', '${item.availableStock} ${item.trackInventory ? '' : '(Not Tracked)'}'),
                         ],
@@ -1650,8 +1689,8 @@ class _InvoiceItem {
   final FocusNode uomFocus = FocusNode();
 
   double qty = 0, rate = 0, discPct = 0, gstPct = 0;
-  double taxableValue = 0, cgstPct = 0, sgstPct = 0, igstPct = 0;
-  double cgstAmt = 0, sgstAmt = 0, igstAmt = 0, lineTotal = 0;
+  double taxableValue = 0, cgstPct = 0, sgstPct = 0, igstPct = 0, utgstPct = 0;
+  double cgstAmt = 0, sgstAmt = 0, igstAmt = 0, utgstAmt = 0, lineTotal = 0;
 
   _InvoiceItem();
 
@@ -1662,7 +1701,7 @@ class _InvoiceItem {
     updateCalculations(false);
   }
 
-  void updateCalculations(bool isInterState) {
+  void updateCalculations(bool isInterState, {String treatment = 'Domestic', bool useUtgst = false}) {
     qty = double.tryParse(qtyCtrl.text.replaceAll(',', '')) ?? 0.0;
     rate = double.tryParse(rateCtrl.text.replaceAll(',', '')) ?? 0.0;
     discPct = double.tryParse(discCtrl.text.replaceAll(',', '')) ?? 0.0;
@@ -1672,13 +1711,16 @@ class _InvoiceItem {
     double discountAmt = baseValue * (discPct / 100);
     taxableValue = baseValue - discountAmt;
 
-    if (isInterState) { igstPct = gstPct; cgstPct = 0; sgstPct = 0; }
-    else { igstPct = 0; cgstPct = gstPct / 2; sgstPct = gstPct / 2; }
-
-    igstAmt = taxableValue * (igstPct / 100);
-    cgstAmt = taxableValue * (cgstPct / 100);
-    sgstAmt = taxableValue * (sgstPct / 100);
-    lineTotal = taxableValue + igstAmt + cgstAmt + sgstAmt;
+    final rates = proformaGstRates(treatment: treatment, interState: isInterState, nominalRate: gstPct);
+    cgstPct = rates.cgst;
+    sgstPct = useUtgst ? 0 : rates.sgst;
+    utgstPct = useUtgst ? rates.sgst : 0;
+    igstPct = rates.igst;
+    igstAmt = taxableValue * igstPct / 100;
+    cgstAmt = taxableValue * cgstPct / 100;
+    sgstAmt = taxableValue * sgstPct / 100;
+    utgstAmt = taxableValue * utgstPct / 100;
+    lineTotal = taxableValue + igstAmt + cgstAmt + sgstAmt + utgstAmt;
   }
 
   void dispose() {
@@ -1906,7 +1948,7 @@ class _ErpProductAutocompleteState extends State<_ErpProductAutocomplete> {
                   final stock = (option['stockOnHand'] as num?)?.toDouble() ?? 0.0;
                   final minStock = (option['minStockLevel'] as num?)?.toDouble() ?? 0.0;
                   final reorder = (option['reorderLevel'] as num?)?.toDouble() ?? 0.0;
-                  final gst = (option['gstPercentage'] as num?)?.toDouble() ?? 0.0;
+                  final gst = (option['gstPercentage'] as num?)?.toDouble() ?? 18.0;
                   final make = option['make']?.toString() ?? '';
                   final cat = option['category']?.toString() ?? '';
                   final track = option['trackInventory'] == true;
@@ -2021,7 +2063,7 @@ class ProductCacheService {
             'hsnCode': hsn,
             'uom': data['uom'] ?? 'Nos.',
             'unitPrice': (data['unitPrice'] as num?)?.toDouble() ?? (data['sellingPrice'] as num?)?.toDouble() ?? 0.0,
-            'gstPercentage': (data['gstPercentage'] as num?)?.toDouble() ?? 0.0,
+            'gstPercentage': (data['gstPercentage'] as num?)?.toDouble() ?? 18.0,
             'stockOnHand': (data['stockOnHand'] as num?)?.toDouble() ?? 0.0,
             'reorderLevel': (data['reorderLevel'] as num?)?.toDouble() ?? 0.0,
             'minStockLevel': (data['minStockLevel'] as num?)?.toDouble() ?? 0.0,

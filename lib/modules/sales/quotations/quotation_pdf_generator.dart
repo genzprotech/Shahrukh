@@ -412,10 +412,11 @@ class QuotationPdfGenerator {
     return str == 'null' ? '' : str;
   }
 
-  static String _currency(double value) {
+  static String _currencySymbol = 'Rs. ';
+  static String _currency(double value, {String? symbol}) {
     final format = NumberFormat.currency(
       locale: 'en_IN',
-      symbol: 'Rs. ',
+      symbol: symbol ?? _currencySymbol,
       decimalDigits: 2,
     );
     return format.format(value);

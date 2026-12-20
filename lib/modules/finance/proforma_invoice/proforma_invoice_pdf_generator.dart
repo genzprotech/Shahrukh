@@ -624,12 +624,12 @@ class ProformaPdfGenerator {
   }
 
   static pw.Widget _buildPartyAndDocumentInfo(Map<String, dynamic> data) {
-    final String clientName = safeString(data['clientName']);
-    final String clientAddress = _cleanPdfText(data['clientAddress']);
+    final String clientName = safeString(data['customerName']).isNotEmpty ? safeString(data['customerName']) : safeString(data['clientName']);
+    final String clientAddress = _cleanPdfText(safeString(data['billingAddress']).isNotEmpty ? data['billingAddress'] : data['clientAddress']);
     final String customerState = safeString(data['customerState']);
     final String customerGst = safeString(data['gstNo']);
     final String contactPerson = safeString(data['contactPerson']);
-    final String clientMobile = safeString(data['clientMobile']);
+    final String clientMobile = safeString(data['mobile']).isNotEmpty ? safeString(data['mobile']) : safeString(data['clientMobile']);
 
     final String shippingName = safeString(data['shippingName']);
     final String shippingAddress = _cleanPdfText(data['shippingAddress']);
@@ -989,12 +989,13 @@ class ProformaPdfGenerator {
       Map<String, dynamic> data,
       bool isInterState,
       ) {
-    final double subtotal = _toDouble(data['totalSubtotal']);
+    final double subtotal = _toDouble(data['totalSubtotal'] ?? data['subTotal']);
     final double itemDiscount = _toDouble(data['totalItemDiscount']);
     final double globalDiscount = _toDouble(data['globalDiscountAmount']);
     final double taxableAmount = _toDouble(data['totalTaxableAmount']);
     final double cgst = _toDouble(data['totalCgst']);
-    final double sgst = _toDouble(data['totalSgst']);
+    final bool isUtgst = data['isUtgst'] == true;
+    final double sgst = _toDouble(data[isUtgst ? 'totalUtgst' : 'totalSgst']);
     final double igst = _toDouble(data['totalIgst']);
     final double roundOff = _toDouble(data['roundOff']);
     final double finalTotal = _toDouble(data['finalTotal']);
@@ -1090,9 +1091,11 @@ class ProformaPdfGenerator {
                   bold: true,
                   topBorder: true,
                 ),
-                if (!isInterState) ...[
+                if (safeString(data['gstTreatment']).endsWith('without IGST')) ...[
+                  totalRow('GST (without IGST)', _currency(0)),
+                ] else if (!isInterState) ...[
                   totalRow('CGST', _currency(cgst)),
-                  totalRow('SGST', _currency(sgst)),
+                  totalRow(isUtgst ? 'UTGST' : 'SGST', _currency(sgst)),
                 ] else ...[
                   totalRow('IGST', _currency(igst)),
                 ],
@@ -1104,7 +1107,7 @@ class ProformaPdfGenerator {
                   isGrand: true,
                   topBorder: true,
                 ),
-                if (advanceAmount > 0) ...[
+                if (data.containsKey('advanceAmount')) ...[
                   totalRow(
                     advancePercent.isNotEmpty
                         ? 'Advance ($advancePercent%)'

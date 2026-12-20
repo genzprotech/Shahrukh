@@ -1146,9 +1146,7 @@ class _SalesIntelligenceScreenState extends State<SalesIntelligenceScreen> {
                   ),
                   _q(selected.demand(horizon)),
                   '${_q(math.max(0, selected.demand(horizon) - selected.variability(horizon)))} – ${_q(selected.demand(horizon) + selected.variability(horizon))}',
-                  selected.stockCandidate
-                      ? '${selected.target(horizon, _leadMonths).ceil()}'
-                      : '—',
+                  '${selected.target(horizon, _leadMonths).ceil()}',
                 ],
             ],
           ),
