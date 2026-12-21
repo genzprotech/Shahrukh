@@ -1039,6 +1039,9 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                 const Divider(height: 20),
                 Text('Taxable: ₹${taxable.toStringAsFixed(2)}'),
                 Text('GST: ₹${gst.toStringAsFixed(2)}'),
+                if (((data['gstTdsReconciliation'] as Map?)?['tdsDeducted'] as num?) != null &&
+                    ((data['gstTdsReconciliation'] as Map)['tdsDeducted'] as num) > 0)
+                  Text('TDS Deducted: ₹${((data['gstTdsReconciliation'] as Map)['tdsDeducted'] as num).toDouble().toStringAsFixed(2)}'),
                 Text('Grand Total: ₹${grandTotal.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w800)),
                 const SizedBox(height: 6),
                 Text('Recorded Receipts: ₹${rec.toStringAsFixed(2)}'),
