@@ -105,6 +105,7 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
     );
     int intervalDays = kind == 'proforma_reminder' ? 2 : 7;
     int intervalHours = 0;
+    DateTime startDateTime = DateTime.now().add(Duration(days: intervalDays));
     String customerId = '';
     String customerName = '';
     String mobile = '';
@@ -132,28 +133,37 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                       .snapshots(),
                   builder: (context, custSnap) {
                     final custDocs = custSnap.data?.docs ?? [];
-                    return DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      decoration: const InputDecoration(labelText: 'Select Customer (CRM)'),
-                      items: custDocs.map((d) {
-                        final data = d.data();
-                        final name = _customerName(data, d.id);
-                        final email = _customerEmail(data);
-                        return DropdownMenuItem<String>(
-                          value: d.id,
-                          child: Text(email.isNotEmpty ? '$name ($email)' : name, overflow: TextOverflow.ellipsis),
-                        );
-                      }).toList(),
-                      onChanged: (val) {
-                        if (val == null) return;
-                        final match = custDocs.where((d) => d.id == val);
-                        if (match.isEmpty) return;
-                        final data = match.first.data();
-                        customerId = val;
-                        customerName = _customerName(data, val);
-                        mobile = (data['phone'] ?? data['companyPhone'] ?? data['mobile'] ?? '').toString();
-                        final email = _customerEmail(data);
-                        if (email.isNotEmpty) toCtrl.text = email;
+                    final options = custDocs.map((d) {
+                      final data = d.data();
+                      return {
+                        'id': d.id,
+                        'name': _customerName(data, d.id),
+                        'email': _customerEmail(data),
+                        'mobile': (data['phone'] ?? data['companyPhone'] ?? data['mobile'] ?? '').toString(),
+                      };
+                    }).toList();
+                    return Autocomplete<Map<String, String>>(
+                      displayStringForOption: (o) => o['name'] ?? '',
+                      optionsBuilder: (textEditingValue) {
+                        final q = textEditingValue.text.trim().toLowerCase();
+                        if (q.isEmpty) return options.take(25);
+                        return options.where((o) => (o['name'] ?? '').toLowerCase().contains(q));
+                      },
+                      fieldViewBuilder: (ctx, ctrl, focus, onSubmit) => TextField(
+                        controller: ctrl,
+                        focusNode: focus,
+                        decoration: const InputDecoration(
+                          labelText: 'Search Customer Name (CRM)',
+                          prefixIcon: Icon(Icons.search, size: 18),
+                        ),
+                      ),
+                      onSelected: (opt) {
+                        customerId = opt['id'] ?? '';
+                        customerName = opt['name'] ?? '';
+                        mobile = opt['mobile'] ?? '';
+                        if ((opt['email'] ?? '').isNotEmpty) {
+                          toCtrl.text = opt['email']!;
+                        }
                       },
                     );
                   },
@@ -203,6 +213,29 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                     }
                   }),
                 ),
+                const SizedBox(height: 8),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Start Date & Time', style: TextStyle(fontSize: 13)),
+                  subtitle: Text('${startDateTime.toLocal()}'.split('.').first),
+                  trailing: const Icon(Icons.schedule),
+                  onTap: () async {
+                    final d = await showDatePicker(
+                      context: ctx,
+                      initialDate: startDateTime,
+                      firstDate: DateTime.now().subtract(const Duration(days: 1)),
+                      lastDate: DateTime.now().add(const Duration(days: 365)),
+                    );
+                    if (d == null || !ctx.mounted) return;
+                    final t = await showTimePicker(
+                      context: ctx,
+                      initialTime: TimeOfDay.fromDateTime(startDateTime),
+                    );
+                    setDialogState(() {
+                      startDateTime = DateTime(d.year, d.month, d.day, t?.hour ?? 9, t?.minute ?? 0);
+                    });
+                  },
+                ),
               ],
             ),
           ),
@@ -211,9 +244,7 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
             ElevatedButton(
               onPressed: () async {
                 if (toCtrl.text.trim().isEmpty) return;
-                final next = intervalHours > 0
-                    ? DateTime.now().add(Duration(hours: intervalHours))
-                    : DateTime.now().add(Duration(days: intervalDays));
+                final next = startDateTime;
                 final refNo = refCtrl.text.trim();
                 final quotationFollowUps = kind == 'quotation_reminder'
                     ? [
