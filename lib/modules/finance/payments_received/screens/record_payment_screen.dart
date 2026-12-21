@@ -401,7 +401,11 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
                                             ? FilteringTextInputFormatter.digitsOnly
                                             : FilteringTextInputFormatter.allow(RegExp('^\\d+(\\.\\d{0,$selectedDecimals})?\$')),
                                       ],
-                                      validator: (v) => (double.tryParse((v ?? '').toString().trim()) ?? 0) <= 0 ? 'Enter a valid amount' : null,
+                                      validator: (v) {
+                                        final amt = double.tryParse((v ?? '').toString().trim()) ?? 0;
+                                        final tds = double.tryParse(_tdsCtrl.text.trim()) ?? 0;
+                                        return (amt <= 0 && tds <= 0) ? 'Enter a valid amount or TDS' : null;
+                                      },
                                     ),
                                   ),
                                 ],
