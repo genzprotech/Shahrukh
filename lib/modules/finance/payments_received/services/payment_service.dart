@@ -19,8 +19,12 @@ class PaymentService {
       // 1. Lock & Read affected invoices (Done in a single initial pass)
       Map<String, DocumentSnapshot> invoiceSnapshots = {};
       for (var alloc in allocations) {
-        final invRef = companyRef.collection('export_invoices').doc(alloc.invoiceId);
-        final snapshot = await transaction.get(invRef);
+        var invRef = companyRef.collection('export_invoices').doc(alloc.invoiceId);
+        var snapshot = await transaction.get(invRef);
+        if (!snapshot.exists) {
+          invRef = companyRef.collection('tax_invoices').doc(alloc.invoiceId);
+          snapshot = await transaction.get(invRef);
+        }
         if (!snapshot.exists) throw Exception("Invoice ${alloc.invoiceNumber} not found.");
         invoiceSnapshots[alloc.invoiceId] = snapshot;
       }
