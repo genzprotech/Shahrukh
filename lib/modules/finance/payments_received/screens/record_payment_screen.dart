@@ -43,6 +43,7 @@ class RecordPaymentScreen extends StatefulWidget {
 
 class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
   late RecordPaymentController _ctrl;
+  final TextEditingController _tdsCtrl = TextEditingController();
   final FocusNode _amountFocus = FocusNode();
   final ScrollController _scrollController = ScrollController();
   bool _isAmountFocused = false;
@@ -114,6 +115,7 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
         'paymentDate': Timestamp.fromDate(_ctrl.paymentDate),
         'paymentMode': _ctrl.paymentMode,
         'referenceNo': _ctrl.referenceCtrl.text.trim(),
+        'tdsDeducted': double.tryParse(_tdsCtrl.text.trim()) ?? 0.0,
         'exchangeRate': double.tryParse(_ctrl.exchangeRateCtrl.text.trim()) ?? 1.0,
         'updatedBy': widget.userUid,
         'updatedByName': _currentUserName,
@@ -342,6 +344,13 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
                             ],
                           ),
 
+                          const SizedBox(height: 16),
+                          TextFormField(
+                            controller: _tdsCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: _inputDecoration('TDS Deducted ($_currencySymbol) (Optional)', icon: Icons.receipt_outlined),
+                          ),
+
                           const SizedBox(height: 32),
 
                           // HERO AMOUNT FIELD
@@ -398,6 +407,13 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
                                 ],
                               ),
                             ),
+                          ),
+
+                          const SizedBox(height: 16),
+                          TextFormField(
+                            controller: _tdsCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: _inputDecoration('TDS Deducted ($_currencySymbol) (Optional)', icon: Icons.receipt_outlined),
                           ),
 
                           const SizedBox(height: 32),
