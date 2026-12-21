@@ -344,13 +344,6 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
                             ],
                           ),
 
-                          const SizedBox(height: 16),
-                          TextFormField(
-                            controller: _tdsCtrl,
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: _inputDecoration('TDS Deducted ($_currencySymbol) (Optional)', icon: Icons.receipt_outlined),
-                          ),
-
                           const SizedBox(height: 32),
 
                           // HERO AMOUNT FIELD
