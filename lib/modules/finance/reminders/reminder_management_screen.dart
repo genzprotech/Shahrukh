@@ -179,16 +179,48 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                TextField(
-                  controller: refCtrl,
-                  decoration: InputDecoration(
-                    labelText: kind == 'quotation_reminder'
-                        ? 'Quotation No.'
-                        : kind == 'proforma_reminder'
-                            ? 'Proforma Invoice No.'
-                            : 'Invoice No.',
+                if (kind == 'quotation_reminder')
+                  StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                    stream: FirebaseFirestore.instance
+                        .collection('companies')
+                        .doc(widget.companyId)
+                        .collection('quotations')
+                        .limit(200)
+                        .snapshots(),
+                    builder: (context, qSnap) {
+                      final qNums = (qSnap.data?.docs ?? [])
+                          .map((d) => (d.data()['quoteNumber'] ?? d.data()['quotationNumber'] ?? '').toString().trim())
+                          .where((s) => s.isNotEmpty)
+                          .toSet()
+                          .toList();
+                      return Autocomplete<String>(
+                        optionsBuilder: (val) {
+                          final q = val.text.trim().toLowerCase();
+                          if (q.isEmpty) return qNums.take(20);
+                          return qNums.where((s) => s.toLowerCase().contains(q));
+                        },
+                        fieldViewBuilder: (ctx, ctrl, focus, onSubmit) => TextField(
+                          controller: ctrl,
+                          focusNode: focus,
+                          onChanged: (v) => refCtrl.text = v,
+                          decoration: const InputDecoration(
+                            labelText: 'Quotation No.',
+                            prefixIcon: Icon(Icons.search, size: 18),
+                          ),
+                        ),
+                        onSelected: (sel) => refCtrl.text = sel,
+                      );
+                    },
+                  )
+                else
+                  TextField(
+                    controller: refCtrl,
+                    decoration: InputDecoration(
+                      labelText: kind == 'proforma_reminder'
+                          ? 'Proforma Invoice No.'
+                          : 'Invoice No.',
+                    ),
                   ),
-                ),
                 const SizedBox(height: 8),
                 TextField(controller: subjectCtrl, decoration: const InputDecoration(labelText: 'Subject')),
                 const SizedBox(height: 8),
