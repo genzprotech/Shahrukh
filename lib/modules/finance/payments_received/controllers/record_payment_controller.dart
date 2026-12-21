@@ -122,13 +122,17 @@ class RecordPaymentController extends ChangeNotifier {
       final snap = await FirebaseFirestore.instance
           .collection('companies').doc(companyId).collection('export_invoices')
           .get();
+      final taxSnap = await FirebaseFirestore.instance
+          .collection('companies').doc(companyId).collection('tax_invoices')
+          .where('customerName', isEqualTo: selectedCustomerName)
+          .get();
 
-      final rawDocs = snap.docs;
+      final rawDocs = [...snap.docs, ...taxSnap.docs];
 
       allUnpaidInvoices = rawDocs.where((doc) {
         final data = doc.data();
 
-        final customerDataName = (data['buyer']?['name'] ?? '')
+        final customerDataName = (data['buyer']?['name'] ?? data['customerName'] ?? '')
             .toString()
             .trim()
             .toLowerCase();
