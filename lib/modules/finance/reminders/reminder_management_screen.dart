@@ -93,6 +93,8 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
 
   void _openScheduleDialog({required String kind}) {
     final toCtrl = TextEditingController();
+    final ccCtrl = TextEditingController();
+    final bccCtrl = TextEditingController();
     final refCtrl = TextEditingController();
     final subjectCtrl = TextEditingController(
       text: kind == 'outstanding_reminder'
@@ -159,7 +161,24 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                 const SizedBox(height: 8),
                 TextField(controller: toCtrl, decoration: const InputDecoration(labelText: 'Recipient Email *')),
                 const SizedBox(height: 8),
-                TextField(controller: refCtrl, decoration: const InputDecoration(labelText: 'Invoice / Proforma No.')),
+                Row(
+                  children: [
+                    Expanded(child: TextField(controller: ccCtrl, decoration: const InputDecoration(labelText: 'CC'))),
+                    const SizedBox(width: 8),
+                    Expanded(child: TextField(controller: bccCtrl, decoration: const InputDecoration(labelText: 'BCC'))),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: refCtrl,
+                  decoration: InputDecoration(
+                    labelText: kind == 'quotation_reminder'
+                        ? 'Quotation No.'
+                        : kind == 'proforma_reminder'
+                            ? 'Proforma Invoice No.'
+                            : 'Invoice No.',
+                  ),
+                ),
                 const SizedBox(height: 8),
                 TextField(controller: subjectCtrl, decoration: const InputDecoration(labelText: 'Subject')),
                 const SizedBox(height: 8),
@@ -224,6 +243,8 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                   'companyId': widget.companyId,
                   'kind': kind,
                   'toEmail': toCtrl.text.trim(),
+                  'ccEmail': ccCtrl.text.trim(),
+                  'bccEmail': bccCtrl.text.trim(),
                   'invoiceNumber': refNo,
                   if (customerId.isNotEmpty) 'customerId': customerId,
                   if (customerName.isNotEmpty) 'customerName': customerName,
