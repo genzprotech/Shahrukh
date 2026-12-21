@@ -23,7 +23,7 @@ class RecordPaymentController extends ChangeNotifier {
   List<DocumentSnapshot> filteredInvoices = [];
   Set<String> availableCurrencies = {};
 
-  String selectedCurrency = 'USD';
+  String selectedCurrency = 'INR';
   final exchangeRateCtrl = TextEditingController(text: '1.0');
   double baseAmountInr = 0.0;
 
@@ -80,7 +80,7 @@ class RecordPaymentController extends ChangeNotifier {
     allocationCtrls.clear();
     amountCtrl.clear();
     exchangeRateCtrl.text = '1.0';
-    selectedCurrency = 'USD';
+    selectedCurrency = 'INR';
     _calculateTotals();
   }
 
@@ -168,12 +168,12 @@ class RecordPaymentController extends ChangeNotifier {
 
       for (var doc in allUnpaidInvoices) {
         final data = doc.data() as Map<String, dynamic>;
-        String curr = data['currency'] ?? 'USD';
+        String curr = data['currency'] ?? 'INR';
         availableCurrencies.add(curr);
       }
 
       if (availableCurrencies.isNotEmpty) {
-        selectedCurrency = availableCurrencies.length == 1 ? availableCurrencies.first : (availableCurrencies.contains('USD') ? 'USD' : availableCurrencies.first);
+        selectedCurrency = availableCurrencies.length == 1 ? availableCurrencies.first : (availableCurrencies.contains('INR') ? 'INR' : availableCurrencies.first);
       }
 
       _filterInvoicesByCurrency(prefillInvoiceId: prefillInvoiceId);
@@ -208,7 +208,7 @@ class RecordPaymentController extends ChangeNotifier {
 
     filteredInvoices = allUnpaidInvoices.where((doc) {
       final data = doc.data() as Map<String, dynamic>;
-      return (data['currency'] ?? 'USD') == selectedCurrency;
+      return (data['currency'] ?? 'INR') == selectedCurrency;
     }).toList();
 
     if (filteredInvoices.isEmpty) {
