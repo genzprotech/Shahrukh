@@ -109,6 +109,7 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
     String customerId = '';
     String customerName = '';
     String mobile = '';
+    TextEditingController? custFieldCtrl;
 
     showDialog(
       context: context,
@@ -149,14 +150,17 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                         if (q.isEmpty) return options.take(25);
                         return options.where((o) => (o['name'] ?? '').toLowerCase().contains(q));
                       },
-                      fieldViewBuilder: (ctx, ctrl, focus, onSubmit) => TextField(
-                        controller: ctrl,
-                        focusNode: focus,
-                        decoration: const InputDecoration(
-                          labelText: 'Search Customer Name (CRM)',
-                          prefixIcon: Icon(Icons.search, size: 18),
-                        ),
-                      ),
+                      fieldViewBuilder: (ctx, ctrl, focus, onSubmit) {
+                        custFieldCtrl = ctrl;
+                        return TextField(
+                          controller: ctrl,
+                          focusNode: focus,
+                          decoration: const InputDecoration(
+                            labelText: 'Search Customer Name (CRM)',
+                            prefixIcon: Icon(Icons.search, size: 18),
+                          ),
+                        );
+                      },
                       onSelected: (opt) {
                         customerId = opt['id'] ?? '';
                         customerName = opt['name'] ?? '';
@@ -243,6 +247,7 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                         refCtrl.text = sel['num'] ?? '';
                         if ((sel['customerName'] ?? '').isNotEmpty) {
                           customerName = sel['customerName']!;
+                          custFieldCtrl?.text = customerName;
                         }
                         if ((sel['customerId'] ?? '').isNotEmpty) {
                           customerId = sel['customerId']!;
