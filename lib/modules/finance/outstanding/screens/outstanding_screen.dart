@@ -666,7 +666,7 @@ class _OutstandingScreenState extends State<OutstandingScreen> {
                             Text('TDS Deducted: ₹${tds.toStringAsFixed(2)}'),
                             Text('Grand Total: ₹${grand.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w700)),
                             const SizedBox(height: 6),
-                            Text('Amount Received: ₹${rec.toStringAsFixed(2)}'),
+                            Text('Amount Received${tds > 0 ? ' (incl. TDS)' : ''}: ₹${rec.toStringAsFixed(2)}'),
                             Text('Outstanding Balance: ₹${bal.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.red)),
                           ],
                         ),

@@ -5,7 +5,42 @@ class PaymentService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
   // Strict UI Level Precision Rounding Helper
-  double _round(double val) => double.parse(val.toStringAsFixed(2));
+  static double _round(double val) => double.parse(val.toStringAsFixed(2));
+
+  /// Tax invoices are always in INR and carry no currency field.
+  static String invoiceCurrency(Map<String, dynamic> data, {required bool isTaxInvoice}) {
+    final currency = (data['currency'] ?? '').toString().trim();
+    if (currency.isNotEmpty) return currency;
+    return isTaxInvoice ? 'INR' : 'USD';
+  }
+
+  /// Whether an invoice can still take a payment. Invoices created on the tax
+  /// invoice screen have no paymentStatus until their first payment.
+  static bool isOpenInvoice(Map<String, dynamic> data, {required bool isTaxInvoice}) {
+    if (isTaxInvoice) {
+      final docStatus = (data['status'] ?? '').toString().toUpperCase();
+      if (docStatus == 'DRAFT' || docStatus == 'CANCELLED') return false;
+      if (data['isCancelled'] == true || data['isDeleted'] == true) return false;
+    }
+    final status = (data['paymentStatus'] ?? '').toString().toUpperCase();
+    if (isTaxInvoice && status.isEmpty) return true;
+    return status == 'UNPAID' || status == 'PARTIAL' || status == 'PARTIALLY PAID';
+  }
+
+  /// Splits TDS over the allocations in proportion to their amounts. The last
+  /// one takes the rounding difference so the parts always add up to [tds].
+  static List<double> splitTds(double tds, List<double> allocated) {
+    final total = allocated.fold(0.0, (acc, a) => acc + a);
+    if (tds <= 0 || total <= 0) return List.filled(allocated.length, 0.0);
+    final shares = <double>[];
+    var remaining = _round(tds);
+    for (var i = 0; i < allocated.length; i++) {
+      final share = i == allocated.length - 1 ? remaining : _round(tds * allocated[i] / total);
+      shares.add(share);
+      remaining = _round(remaining - share);
+    }
+    return shares;
+  }
 
   Future<void> recordPaymentAndAllocate({
     required String companyId,
@@ -29,10 +64,15 @@ class PaymentService {
         invoiceSnapshots[alloc.invoiceId] = snapshot;
       }
 
+      final tdsShares = splitTds(payment.tdsDeducted, allocations.map((a) => a.allocatedAmount).toList());
+
       // 2. Validate & Calculate Invoice Balances
-      for (var alloc in allocations) {
+      for (var i = 0; i < allocations.length; i++) {
+        final alloc = allocations[i];
+        final tdsShare = tdsShares[i];
         final snap = invoiceSnapshots[alloc.invoiceId]!;
         final data = snap.data() as Map<String, dynamic>;
+        final isTaxInvoice = snap.reference.parent.id == 'tax_invoices';
 
         double currentOutstanding = data.containsKey('amountOutstanding')
             ? (data['amountOutstanding']).toDouble()
@@ -48,7 +88,8 @@ class PaymentService {
         }
 
         double newReceived = _round(currentReceived + alloc.allocatedAmount);
-        double newOutstanding = _round(totalAmount - newReceived);
+        // Imported invoices can carry a recorded balance that is not total - received.
+        double newOutstanding = _round(currentOutstanding - alloc.allocatedAmount);
         if (newOutstanding < 0.01) newOutstanding = 0.0;
 
         // Strict Rounding for Ledger Precision
@@ -63,8 +104,22 @@ class PaymentService {
           'amountOutstanding': newOutstanding,
           'baseAmountOutstanding': newBaseOutstanding,
           'paymentStatus': newStatus,
+          if (tdsShare > 0) 'gstTdsReconciliation.tdsDeducted': FieldValue.increment(tdsShare),
           'updatedAt': FieldValue.serverTimestamp(),
         });
+
+        // Tax invoices also keep a row in outstanding_ledger, which the tax
+        // invoice screen reads for the customer's balance.
+        if (isTaxInvoice) {
+          transaction.set(companyRef.collection('outstanding_ledger').doc(alloc.invoiceId), {
+            'amountReceived': newReceived,
+            'amountOutstanding': newOutstanding,
+            'baseAmountReceived': _round(newReceived * exchangeRate),
+            'baseAmountOutstanding': newBaseOutstanding,
+            'status': newStatus,
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+        }
 
         // Atomic Sync to Outstanding Ledger
         final outstandingRef = companyRef.collection('outstanding').doc(alloc.invoiceId);
@@ -79,15 +134,16 @@ class PaymentService {
           // Core fields continuously injected (safe via merge: true)
           'invoiceId': alloc.invoiceId,
           'invoiceNumber': alloc.invoiceNumber,
-          'invoiceType': 'EXPORT',
+          'invoiceType': isTaxInvoice ? 'DOMESTIC' : 'EXPORT',
           'customerId': data['customerId'] ?? '',
-          'customerName': data['buyer']?['name'] ?? 'Unknown',
+          'customerName': data['buyer']?['name'] ?? data['customerName'] ?? 'Unknown',
           'totalAmount': totalAmount,
           'baseTotalAmount': _round(totalAmount * exchangeRate),
-          'currency': data['currency'] ?? 'USD',
+          'currency': invoiceCurrency(data, isTaxInvoice: isTaxInvoice),
           'exchangeRate': exchangeRate,
           'isFinalized': true,
-          'dueDate': data['dueDate'],
+          if (isTaxInvoice) 'paidAmount': newReceived,
+          if (!isTaxInvoice || data['dueDate'] != null) 'dueDate': data['dueDate'],
           'invoiceDate': data['invoiceDate'],
           // Inherit exact creation time from the invoice to avoid overwriting or needing a read check
           'createdAt': data['createdAt'] ?? FieldValue.serverTimestamp(),
@@ -99,6 +155,7 @@ class PaymentService {
         final allocRef = companyRef.collection('payment_allocations').doc();
         final allocData = alloc.toMap();
         allocData['paymentId'] = paymentRef.id;
+        if (tdsShare > 0) allocData['tdsDeducted'] = tdsShare;
         transaction.set(allocRef, allocData);
       }
 
@@ -116,7 +173,7 @@ class PaymentService {
       paymentData['amountInr'] = calculatedBaseAmount;
 
       // Strict Advance Handling Tracker
-      paymentData['paymentType'] = payment.advanceAmount == payment.totalAmount
+      paymentData['paymentType'] = payment.advanceAmount > 0 && payment.advanceAmount == payment.totalAmount
           ? 'ADVANCE'
           : (payment.advanceAmount > 0 ? 'PARTIAL_ADVANCE' : 'AGAINST_INVOICE');
 

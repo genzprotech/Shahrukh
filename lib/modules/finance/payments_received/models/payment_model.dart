@@ -12,6 +12,7 @@ class PaymentModel {
   final double totalAmount;
   final double allocatedAmount;
   final double advanceAmount;
+  final double tdsDeducted;
 
   // Forex Details
   final String currency;
@@ -50,6 +51,7 @@ class PaymentModel {
     required this.totalAmount,
     required this.allocatedAmount,
     required this.advanceAmount,
+    this.tdsDeducted = 0.0,
     required this.currency,
     required this.exchangeRate,
     required this.amountInr,
@@ -83,6 +85,7 @@ class PaymentModel {
       totalAmount: _parseDouble(data['totalAmount']),
       allocatedAmount: _parseDouble(data['allocatedAmount']),
       advanceAmount: _parseDouble(data['advanceAmount']),
+      tdsDeducted: _parseDouble(data['tdsDeducted']),
       currency: (data['currency'] is String && data['currency'].toString().isNotEmpty)
           ? data['currency'] : 'USD',
       exchangeRate: parsedExchangeRate > 0 ? parsedExchangeRate : 1.0,
@@ -119,6 +122,7 @@ class PaymentModel {
       'totalAmount': totalAmount,
       'allocatedAmount': allocatedAmount,
       'advanceAmount': advanceAmount,
+      'tdsDeducted': tdsDeducted,
       'currency': currency,
       'exchangeRate': exchangeRate,
       'amountInr': amountInr,

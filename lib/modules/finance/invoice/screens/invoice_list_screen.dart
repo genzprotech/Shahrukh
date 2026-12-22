@@ -1011,6 +1011,7 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
     final gst = (totals['totalGst'] as num?)?.toDouble() ?? 0.0;
     final rec = (data['amountReceived'] as num?)?.toDouble() ?? 0.0;
     final bal = (data['amountOutstanding'] as num?)?.toDouble() ?? 0.0;
+    final tds = ((data['gstTdsReconciliation'] as Map?)?['tdsDeducted'] as num?)?.toDouble() ?? 0.0;
     final payStatus = (data['paymentStatus'] ?? '').toString();
     final items = (data['items'] as List?) ?? [];
 
@@ -1039,12 +1040,10 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                 const Divider(height: 20),
                 Text('Taxable: ₹${taxable.toStringAsFixed(2)}'),
                 Text('GST: ₹${gst.toStringAsFixed(2)}'),
-                if (((data['gstTdsReconciliation'] as Map?)?['tdsDeducted'] as num?) != null &&
-                    ((data['gstTdsReconciliation'] as Map)['tdsDeducted'] as num) > 0)
-                  Text('TDS Deducted: ₹${((data['gstTdsReconciliation'] as Map)['tdsDeducted'] as num).toDouble().toStringAsFixed(2)}'),
+                if (tds > 0) Text('TDS Deducted: ₹${tds.toStringAsFixed(2)}'),
                 Text('Grand Total: ₹${grandTotal.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w800)),
                 const SizedBox(height: 6),
-                Text('Recorded Receipts: ₹${rec.toStringAsFixed(2)}'),
+                Text('Recorded Receipts${tds > 0 ? ' (incl. TDS)' : ''}: ₹${rec.toStringAsFixed(2)}'),
                 Text('Outstanding Balance: ₹${bal.toStringAsFixed(2)}'),
               ],
             ),

@@ -159,6 +159,12 @@ function nextQuotationReminderDate(from: Date): Date {
   return result;
 }
 
+function nextGreetingDate(): Date {
+  const next = new Date(Date.now() + 30 * 86400000);
+  if (isSunday(next)) next.setDate(next.getDate() + 1);
+  return next;
+}
+
 async function quotationHasStopped(companyId: string, quotationId: string): Promise<boolean> {
   const quote = await db.collection("companies").doc(companyId)
     .collection("quotations").doc(quotationId).get();
@@ -279,27 +285,30 @@ export const processQuotationEmails = onSchedule({schedule: "every 15 minutes", 
           } else {
             await item.ref.set({status: "completed", reminderCount: currentCount, completedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
             await quotationRef?.set({nextReminderAt: null, remindersStopped: true, reminderStopReason: currentCount >= maxReminders ? "max_reminders_reached" : "period_completed"}, {merge: true});
-            const greetingNext = new Date(Date.now() + 30 * 86400000);
-            if (isSunday(greetingNext)) greetingNext.setDate(greetingNext.getDate() + 1);
-            await company.ref.collection("email_queue").doc(`customer_greeting_${quotationId || item.id}`).set({
-              companyId: company.id,
-              kind: "customer_greeting",
-              toEmail: callableString(data.toEmail),
-              ccEmail: callableString(data.ccEmail),
-              bccEmail: callableString(data.bccEmail),
-              subject: "Greetings from MEMCO",
-              body: "Dear Customer,\n\nWarm greetings from Miraj Electrical & Mechanical Co. Pvt. Ltd. (MEMCO). We hope you are doing well! Please let us know if we can assist you with any upcoming requirements.\n\nBest Regards,\nMEMCO Team",
-              intervalDays: 30,
-              scheduledAt: admin.firestore.Timestamp.fromDate(greetingNext),
-              status: "pending",
-              reminderCount: 0,
-              createdAt: admin.firestore.FieldValue.serverTimestamp(),
-            }, {merge: true});
+            // One greeting per recipient, however many quotations they have. An
+            // existing one is left alone so a cancelled greeting stays cancelled.
+            const toEmail = callableString(data.toEmail);
+            const greetingRef = queue.doc(`customer_greeting_${encodeURIComponent(toEmail.toLowerCase())}`);
+            if (!(await greetingRef.get()).exists) {
+              const companyName = callableString(workspaceData.companyName || workspaceData.name || workspaceData.entityName);
+              await greetingRef.set({
+                companyId: company.id,
+                kind: "customer_greeting",
+                toEmail,
+                ccEmail: callableString(data.ccEmail),
+                bccEmail: callableString(data.bccEmail),
+                subject: companyName ? `Greetings from ${companyName}` : "Greetings",
+                body: `Dear Customer,\n\nWarm greetings${companyName ? ` from ${companyName}` : ""}. We hope you are doing well! Please let us know if we can assist you with any upcoming requirements.\n\nBest Regards,${companyName ? `\n${companyName}` : ""}`,
+                intervalDays: 30,
+                scheduledAt: admin.firestore.Timestamp.fromDate(nextGreetingDate()),
+                status: "pending",
+                reminderCount: 0,
+                createdAt: admin.firestore.FieldValue.serverTimestamp(),
+              });
+            }
           }
         } else if (data.kind === "customer_greeting") {
-          const next = new Date(Date.now() + 30 * 86400000);
-          if (isSunday(next)) next.setDate(next.getDate() + 1);
-          await item.ref.set({scheduledAt: admin.firestore.Timestamp.fromDate(next), status: "pending", reminderCount: admin.firestore.FieldValue.increment(1)}, {merge: true});
+          await item.ref.set({scheduledAt: admin.firestore.Timestamp.fromDate(nextGreetingDate()), status: "pending", reminderCount: admin.firestore.FieldValue.increment(1)}, {merge: true});
         } else if (data.kind === "outstanding_reminder") {
           // Reminders scheduled by hand only know the invoice number, so fall back to it.
           const invId = callableString(data.invoiceId);
