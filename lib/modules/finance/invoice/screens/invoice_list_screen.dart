@@ -123,6 +123,7 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                                     .call({'files': b64Files});
                                 final parsed = Map<String, dynamic>.from(resp.data as Map);
                                 setDialogState(() {
+                                  validationError = null;
                                   if ((parsed['invoiceNumber'] ?? '').toString().isNotEmpty) invNoCtrl.text = parsed['invoiceNumber'].toString();
                                   if ((parsed['invoiceDate'] ?? '').toString().isNotEmpty) dateCtrl.text = parsed['invoiceDate'].toString();
                                   if ((parsed['customerName'] ?? '').toString().isNotEmpty) custCtrl.text = parsed['customerName'].toString();
@@ -131,9 +132,19 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                                   if ((parsed['irn'] ?? '').toString().isNotEmpty) irnCtrl.text = parsed['irn'].toString();
                                   if ((parsed['ackNo'] ?? '').toString().isNotEmpty) ackNoCtrl.text = parsed['ackNo'].toString();
                                   if ((parsed['ewayBillNumber'] ?? '').toString().isNotEmpty) ewayCtrl.text = parsed['ewayBillNumber'].toString();
+                                  if ((parsed['lrNumber'] ?? '').toString().isNotEmpty) lrCtrl.text = parsed['lrNumber'].toString();
                                   if ((parsed['transporterName'] ?? '').toString().isNotEmpty) transporterCtrl.text = parsed['transporterName'].toString();
                                   if ((parsed['poNumber'] ?? '').toString().isNotEmpty) poNoCtrl.text = parsed['poNumber'].toString();
                                   if ((parsed['totalValue'] ?? '').toString().isNotEmpty) totalCtrl.text = parsed['totalValue'].toString();
+                                  final items = parsed['items'] as List?;
+                                  if (items != null && items.isNotEmpty) {
+                                    final first = Map<String, dynamic>.from(items.first as Map);
+                                    if ((first['description'] ?? '').toString().isNotEmpty) prodCtrl.text = first['description'].toString();
+                                    if ((first['hsn'] ?? '').toString().isNotEmpty) hsnCtrl.text = first['hsn'].toString();
+                                    if ((first['quantity'] ?? '').toString().isNotEmpty) qtyCtrl.text = first['quantity'].toString();
+                                    if ((first['rate'] ?? '').toString().isNotEmpty) rateCtrl.text = first['rate'].toString();
+                                    if ((first['gstRate'] ?? '').toString().isNotEmpty) gstCtrl.text = first['gstRate'].toString();
+                                  }
                                 });
                               } catch (e) {
                                 setDialogState(() => validationError = 'PDF parse error: $e');

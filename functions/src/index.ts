@@ -1608,12 +1608,44 @@ export const parseInvoicePdf = onCall({cors: true}, async (request) => {
     throw new HttpsError("invalid-argument", "No PDF files provided");
   }
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const pdfParse = require("pdf-parse");
+  const {PDFParse} = require("pdf-parse");
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const {createWorker} = require("tesseract.js");
+
   let combinedText = "";
+  let ocrUsed = false;
+
   for (const b64 of files) {
     const buf = Buffer.from(String(b64), "base64");
-    const parsed = await pdfParse(buf);
-    combinedText += "\n" + (parsed.text || "");
+    const parser = new PDFParse({data: buf});
+    const parsed = await parser.getText();
+    let pageText = (parsed?.text || "").replace(/--\s*\d+\s*of\s*\d+\s*--/gi, "").trim();
+
+    // Fallback to OCR for scanned / image-only PDFs
+    if (pageText.length < 50) {
+      try {
+        const shot = await parser.getScreenshot({scale: 2.0});
+        if (shot?.pages?.length) {
+          const worker = await createWorker("eng");
+          try {
+            let ocrText = "";
+            for (const p of shot.pages) {
+              const res = await worker.recognize(Buffer.from(p.data));
+              ocrText += "\n" + (res?.data?.text || "");
+            }
+            if (ocrText.trim().length > pageText.length) {
+              pageText = ocrText.trim();
+              ocrUsed = true;
+            }
+          } finally {
+            await worker.terminate();
+          }
+        }
+      } catch (ocrErr) {
+        console.warn("OCR fallback failed:", ocrErr);
+      }
+    }
+    combinedText += "\n" + pageText;
   }
 
   const pick = (re: RegExp) => {
@@ -1628,30 +1660,80 @@ export const parseInvoicePdf = onCall({cors: true}, async (request) => {
     const p = rawDate.split(/[-\/.]/);
     if (p.length === 3) invoiceDate = `${p[2]}-${p[1]}-${p[0]}`;
   }
-  const irn = pick(/IRN\s*[:\-]?\s*([a-f0-9]{32,64})/i);
+
+  // IRN can wrap across lines in e-Invoice PDFs
+  const irnRaw = pick(/IRN\s*[:\-]?\s*([a-f0-9\s]{32,80})/i);
+  const irn = irnRaw.replace(/\s+/g, "").slice(0, 64);
+
   const ackNo = pick(/Ack\.?\s*No\s*[:\-]?\s*(\d{10,20})/i);
+  const ackDate = pick(/Ack\.?\s*Date\s*[:\-]?\s*([^\n]+)/i);
   const ewayBillNumber = pick(/E-?Way Bill No\s*[:\-]?\s*(\d{10,16})/i);
+  const lrNumber = pick(/(?:L\.?R\.?\s*No\.?|Consignment\s*No\.?|CN\s*No\.?|Docket\s*No\.?)\s*[:\-]?\s*([A-Z0-9\/\-]{4,24})/i);
   const placeOfSupply = pick(/Place of Supply\s*[:\-]?\s*([A-Z ]+?)(?:\n|Document|263|\d{6})/i);
-  const poNumber = pick(/PO No\s*[:-]+\s*([A-Z0-9\/\-]+)/i);
+  const poRaw = pick(/PO No\s*[:-]+\s*([A-Z0-9\/\-\n]{3,24})/i);
+  const poNumber = poRaw.replace(/\s+/g, "");
   const transporter = pick(/Transporter\s*[:\-]?\s*[A-Z0-9]+\s*-\s*([^\n]+)/i);
-  const gstins = [...combinedText.matchAll(/\b(\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z\d]Z[A-Z\d])\b/g)].map((m) => m[1]);
+
+  const gstins = [...combinedText.matchAll(/\b(\d{2}[A-Z]{5}\d{4}[A-Z]\dZ[A-Z\d])\b/g)].map((m) => m[1]);
   const customerGstin = gstins.find((g) => g !== "27AAACM8022D1ZU") || "";
-  const recipientBlock = combinedText.match(/Recipient[\s\S]{0,120}?GSTIN\s*[:\-]?\s*[A-Z0-9]+\s*\n([^\n]+)/i);
+
+  const recipientBlock = combinedText.match(/\nRecipient\s*\nGSTIN\s*[:\-]?\s*[A-Z0-9]+\s*\n([^\n]+)\n([\s\S]{0,200}?)(?:\n\d{10}|\n[a-zA-Z0-9._%+-]+@|\n4\.Details)/i);
   const customerName = recipientBlock ? recipientBlock[1].trim() : "";
+  const billingAddress = recipientBlock
+    ? recipientBlock[2].replace(/Place of Supply\s*:[^\n]+/gi, "").replace(/\s+/g, " ").trim()
+    : "";
+  const deliveryMatch = combinedText.match(/Place of Delivery\s*[:\-]?\s*([^\n]+)/i);
+  const shippingAddress = deliveryMatch ? deliveryMatch[1].trim() : billingAddress;
+
+  // Extract line items from e-Invoice table
+  const items: Array<Record<string, unknown>> = [];
+  const itemMatches = combinedText.matchAll(
+    /\b(\d{8})\s+(\d+(?:\.\d+)?)\s+(?:NOS|PCS|SET|KG|MTR|UNIT)\s+([\d,]+(?:\.\d+)?)\s+[\d,]+(?:\.\d+)?\s+([\d,]+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)/gi
+  );
+  for (const m of itemMatches) {
+    const hsn = m[1];
+    const quantity = Number(m[2]);
+    const rate = Number(m[3].replace(/,/g, ""));
+    const taxableAmount = Number(m[4].replace(/,/g, ""));
+    const gstRate = Number(m[5]);
+    const gstAmt = Number(((taxableAmount * gstRate) / 100).toFixed(2));
+    items.push({
+      description: `HSN ${hsn}`,
+      hsn,
+      quantity,
+      rate,
+      taxableAmount,
+      gstRate,
+      gstAmount: gstAmt,
+      total: Number((taxableAmount + gstAmt).toFixed(2)),
+    });
+  }
+
+  const basicValue = items.reduce((s, it) => s + Number(it.taxableAmount || 0), 0);
+  const gstValue = items.reduce((s, it) => s + Number(it.gstAmount || 0), 0);
   const valMatch = combinedText.match(/Value of Goods\s*[:\-]?\s*([\d,]+\.\d{2})/i);
-  const totalValue = valMatch ? valMatch[1].replace(/,/g, "") : "";
+  const totalFromEwb = valMatch ? Number(valMatch[1].replace(/,/g, "")) : 0;
+  const totalValue = totalFromEwb > 0 ? totalFromEwb : Number((basicValue + gstValue).toFixed(2));
 
   return {
     invoiceNumber,
     invoiceDate,
     customerName,
     customerGstin,
+    billingAddress,
+    shippingAddress,
     placeOfSupply,
     irn,
     ackNo,
+    ackDate,
     ewayBillNumber,
+    lrNumber,
     transporterName: transporter,
     poNumber,
-    totalValue,
+    basicValue: basicValue > 0 ? String(basicValue) : "",
+    gstValue: gstValue > 0 ? String(gstValue) : "",
+    totalValue: totalValue > 0 ? String(totalValue) : "",
+    items,
+    ocrUsed,
   };
 });
