@@ -11,6 +11,7 @@ import '../export_invoice/models/export_invoice_model.dart';
 import '../export_invoice/widgets/export_invoice_document_view.dart';
 import '../export_invoice/screens/export_invoice_screen.dart';
 import '../../payments_received/screens/record_payment_screen.dart';
+import '../../../reports/sales_report/excel_bulk_import_dialog.dart';
 
 String _formatCurrency(double amount) {
   return NumberFormat('#,##0.00', 'en_US').format(amount);
@@ -49,11 +50,14 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
     super.dispose();
   }
 
+  String _financialYear(DateTime date) {
+    final fyStart = date.month >= 4 ? date.year : date.year - 1;
+    return '$fyStart-${(fyStart + 1).toString().substring(2)}';
+  }
+
   void _showUploadInvoiceDialog(BuildContext context) {
     final invNoCtrl = TextEditingController();
-    final now = DateTime.now();
-    final fyStart = now.month >= 4 ? now.year : now.year - 1;
-    final fyCtrl = TextEditingController(text: '$fyStart-${(fyStart + 1).toString().substring(2)}');
+    final fyCtrl = TextEditingController(text: _financialYear(DateTime.now()));
     final dateCtrl = TextEditingController(text: DateTime.now().toIso8601String().split('T').first);
     final custCtrl = TextEditingController();
     final prodCtrl = TextEditingController();
@@ -71,10 +75,25 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
     final transporterCtrl = TextEditingController();
     final poNoCtrl = TextEditingController();
     List<String> pickedFileNames = [];
-    String uploadType = 'PDF';
+    Map<String, dynamic> lastParsed = {};
     bool historicalMode = true;
     bool saving = false;
+    bool parsing = false;
     String? validationError;
+    // Keys match the fields returned by the parseInvoicePdf function.
+    final parsedCtrls = {
+      'invoiceNumber': invNoCtrl,
+      'invoiceDate': dateCtrl,
+      'customerName': custCtrl,
+      'customerGstin': gstinCtrl,
+      'placeOfSupply': posCtrl,
+      'irn': irnCtrl,
+      'ackNo': ackNoCtrl,
+      'ewayBillNumber': ewayCtrl,
+      'transporterName': transporterCtrl,
+      'poNumber': poNoCtrl,
+      'totalValue': totalCtrl,
+    };
 
     showDialog(
       context: context,
@@ -88,61 +107,72 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      ChoiceChip(
-                        label: const Text('PDF Invoice'),
-                        selected: uploadType == 'PDF',
-                        onSelected: (_) => setDialogState(() => uploadType = 'PDF'),
-                      ),
-                      const SizedBox(width: 8),
-                      ChoiceChip(
+                      const ChoiceChip(label: Text('PDF Invoice'), selected: true),
+                      ActionChip(
                         label: const Text('Bulk Excel'),
-                        selected: uploadType == 'EXCEL',
-                        onSelected: (_) => setDialogState(() => uploadType = 'EXCEL'),
+                        onPressed: saving || parsing
+                            ? null
+                            : () {
+                                Navigator.of(ctx).pop();
+                                showExcelBulkImportDialog(context, companyId: widget.companyId);
+                              },
                       ),
-                      const Spacer(),
                       OutlinedButton.icon(
-                        onPressed: () async {
-                          final res = await FilePicker.platform.pickFiles(
-                            type: FileType.custom,
-                            allowedExtensions: uploadType == 'PDF' ? ['pdf'] : ['xlsx', 'csv'],
-                            allowMultiple: uploadType == 'PDF',
-                            withData: true,
-                          );
-                          if (res != null && res.files.isNotEmpty) {
-                            setDialogState(() => pickedFileNames = res.files.map((f) => f.name).toList());
-                            if (uploadType == 'PDF') {
-                              try {
-                                final b64Files = res.files
-                                    .where((f) => f.bytes != null)
-                                    .map((f) => base64Encode(f.bytes!))
-                                    .toList();
-                                final resp = await FirebaseFunctions.instance
-                                    .httpsCallable('parseInvoicePdf')
-                                    .call({'files': b64Files});
-                                final parsed = Map<String, dynamic>.from(resp.data as Map);
+                        onPressed: saving || parsing
+                            ? null
+                            : () async {
+                                final res = await FilePicker.platform.pickFiles(
+                                  type: FileType.custom,
+                                  allowedExtensions: ['pdf'],
+                                  allowMultiple: true,
+                                  withData: true,
+                                );
+                                if (res == null || res.files.isEmpty || !ctx.mounted) return;
                                 setDialogState(() {
-                                  if ((parsed['invoiceNumber'] ?? '').toString().isNotEmpty) invNoCtrl.text = parsed['invoiceNumber'].toString();
-                                  if ((parsed['invoiceDate'] ?? '').toString().isNotEmpty) dateCtrl.text = parsed['invoiceDate'].toString();
-                                  if ((parsed['customerName'] ?? '').toString().isNotEmpty) custCtrl.text = parsed['customerName'].toString();
-                                  if ((parsed['customerGstin'] ?? '').toString().isNotEmpty) gstinCtrl.text = parsed['customerGstin'].toString();
-                                  if ((parsed['placeOfSupply'] ?? '').toString().isNotEmpty) posCtrl.text = parsed['placeOfSupply'].toString();
-                                  if ((parsed['irn'] ?? '').toString().isNotEmpty) irnCtrl.text = parsed['irn'].toString();
-                                  if ((parsed['ackNo'] ?? '').toString().isNotEmpty) ackNoCtrl.text = parsed['ackNo'].toString();
-                                  if ((parsed['ewayBillNumber'] ?? '').toString().isNotEmpty) ewayCtrl.text = parsed['ewayBillNumber'].toString();
-                                  if ((parsed['transporterName'] ?? '').toString().isNotEmpty) transporterCtrl.text = parsed['transporterName'].toString();
-                                  if ((parsed['poNumber'] ?? '').toString().isNotEmpty) poNoCtrl.text = parsed['poNumber'].toString();
-                                  if ((parsed['totalValue'] ?? '').toString().isNotEmpty) totalCtrl.text = parsed['totalValue'].toString();
+                                  pickedFileNames = res.files.map((f) => f.name).toList();
+                                  parsing = true;
+                                  validationError = null;
                                 });
-                              } catch (e) {
-                                setDialogState(() => validationError = 'PDF parse error: $e');
-                              }
-                            }
-                          }
-                        },
+                                try {
+                                  final resp = await FirebaseFunctions.instance.httpsCallable('parseInvoicePdf').call({
+                                    'companyId': widget.companyId,
+                                    'files': res.files.where((f) => f.bytes != null).map((f) => base64Encode(f.bytes!)).toList(),
+                                  });
+                                  if (!ctx.mounted) return;
+                                  final parsed = Map<String, dynamic>.from(resp.data as Map);
+                                  final invoiceNumbers = List<String>.from(parsed['invoiceNumbers'] ?? const []);
+                                  setDialogState(() {
+                                    parsedCtrls.forEach((field, ctrl) {
+                                      final value = (parsed[field] ?? '').toString();
+                                      // Also clears values left over from a previously chosen PDF.
+                                      if (value.isNotEmpty || ctrl.text == lastParsed[field]) ctrl.text = value;
+                                    });
+                                    lastParsed = parsed;
+                                    final parsedDate = DateTime.tryParse((parsed['invoiceDate'] ?? '').toString());
+                                    if (parsedDate != null) fyCtrl.text = _financialYear(parsedDate);
+                                    if (invoiceNumbers.length > 1) {
+                                      validationError = 'These PDFs have different invoice numbers (${invoiceNumbers.join(', ')}). Check the details before saving.';
+                                    }
+                                  });
+                                } on FirebaseFunctionsException catch (e) {
+                                  if (ctx.mounted) setDialogState(() => validationError = 'PDF parse error: ${e.message ?? e.code}');
+                                } catch (e) {
+                                  if (ctx.mounted) setDialogState(() => validationError = 'PDF parse error: $e');
+                                } finally {
+                                  if (ctx.mounted) setDialogState(() => parsing = false);
+                                }
+                              },
                         icon: const Icon(Icons.attach_file, size: 16),
-                        label: Text(pickedFileNames.isEmpty ? 'Choose File(s)' : '${pickedFileNames.length} file(s) selected'),
+                        label: Text(parsing
+                            ? 'Reading PDF...'
+                            : pickedFileNames.isEmpty
+                                ? 'Choose File(s)'
+                                : '${pickedFileNames.length} file(s) selected'),
                       ),
                     ],
                   ),
@@ -227,7 +257,7 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
           actions: [
             TextButton(onPressed: saving ? null : () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
             ElevatedButton(
-              onPressed: saving
+              onPressed: saving || parsing
                   ? null
                   : () async {
                       final invNo = invNoCtrl.text.trim();
@@ -303,7 +333,7 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           'amountOutstanding': grandTotal,
                           'inventoryPosted': false,
                           'isHistoricalImport': historicalMode,
-                          'uploadSource': uploadType,
+                          'uploadSource': 'PDF',
                           'isActive': true,
                           'isDeleted': false,
                           'createdAt': now,

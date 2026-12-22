@@ -5,6 +5,7 @@ import {onCall, HttpsError} from "firebase-functions/v2/https";
 import {onSchedule} from "firebase-functions/v2/scheduler";
 import {defineSecret} from "firebase-functions/params";
 import {createHash, randomBytes, timingSafeEqual} from "crypto";
+import {parseInvoicePdfText} from "./invoice_pdf_parser";
 
 const LOCAL_PROJECT_ID = "memco-erp-local";
 const functionsEmulator = process.env.FUNCTIONS_EMULATOR === "true";
@@ -1602,56 +1603,79 @@ export const resetPasswordWithOtp = onCall(async (request) => {
   return {ok: true};
 });
 
-export const parseInvoicePdf = onCall({cors: true}, async (request) => {
-  const files: string[] = Array.isArray(request.data?.files) ? request.data.files : [];
-  if (files.length === 0) {
-    throw new HttpsError("invalid-argument", "No PDF files provided");
-  }
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const pdfParse = require("pdf-parse");
-  let combinedText = "";
-  for (const b64 of files) {
-    const buf = Buffer.from(String(b64), "base64");
-    const parsed = await pdfParse(buf);
-    combinedText += "\n" + (parsed.text || "");
-  }
+/* =========================================================
+   ================= INVOICE PDF UPLOAD =====================
+   ========================================================= */
 
-  const pick = (re: RegExp) => {
-    const m = combinedText.match(re);
-    return m ? m[1].trim() : "";
-  };
+export const parseInvoicePdf = onCall(
+  {memory: "512MiB"},
+  async (request) => {
+    if (!request.auth?.uid) {
+      throw new HttpsError("unauthenticated", "Login required");
+    }
 
-  const invoiceNumber = pick(/(?:Document No\.?|Invoice No\.?)\s*[:\-]?\s*([A-Z0-9\/\-]+)/i);
-  const rawDate = pick(/(?:Document Date|Invoice Date)\s*[:\-]?\s*(\d{2}[-\/.]\d{2}[-\/.]\d{4})/i);
-  let invoiceDate = "";
-  if (rawDate) {
-    const p = rawDate.split(/[-\/.]/);
-    if (p.length === 3) invoiceDate = `${p[2]}-${p[1]}-${p[0]}`;
-  }
-  const irn = pick(/IRN\s*[:\-]?\s*([a-f0-9]{32,64})/i);
-  const ackNo = pick(/Ack\.?\s*No\s*[:\-]?\s*(\d{10,20})/i);
-  const ewayBillNumber = pick(/E-?Way Bill No\s*[:\-]?\s*(\d{10,16})/i);
-  const placeOfSupply = pick(/Place of Supply\s*[:\-]?\s*([A-Z ]+?)(?:\n|Document|263|\d{6})/i);
-  const poNumber = pick(/PO No\s*[:-]+\s*([A-Z0-9\/\-]+)/i);
-  const transporter = pick(/Transporter\s*[:\-]?\s*[A-Z0-9]+\s*-\s*([^\n]+)/i);
-  const gstins = [...combinedText.matchAll(/\b(\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z\d]Z[A-Z\d])\b/g)].map((m) => m[1]);
-  const customerGstin = gstins.find((g) => g !== "27AAACM8022D1ZU") || "";
-  const recipientBlock = combinedText.match(/Recipient[\s\S]{0,120}?GSTIN\s*[:\-]?\s*[A-Z0-9]+\s*\n([^\n]+)/i);
-  const customerName = recipientBlock ? recipientBlock[1].trim() : "";
-  const valMatch = combinedText.match(/Value of Goods\s*[:\-]?\s*([\d,]+\.\d{2})/i);
-  const totalValue = valMatch ? valMatch[1].replace(/,/g, "") : "";
+    const companyId = callableString(request.data?.companyId);
+    const files: string[] = Array.isArray(request.data?.files) ?
+      request.data.files.map((value: unknown) => callableString(value)) :
+      [];
+    if (!companyId || files.length === 0) {
+      throw new HttpsError(
+        "invalid-argument",
+        "companyId and at least one PDF file are required.",
+      );
+    }
 
-  return {
-    invoiceNumber,
-    invoiceDate,
-    customerName,
-    customerGstin,
-    placeOfSupply,
-    irn,
-    ackNo,
-    ewayBillNumber,
-    transporterName: transporter,
-    poNumber,
-    totalValue,
-  };
-});
+    await assertTenantAccess(request.auth.uid, companyId);
+
+    const totalBytes = files.reduce(
+      (sum, file) => sum + Math.floor(file.length * 0.75),
+      0,
+    );
+    if (files.length > 10 || totalBytes > 8 * 1024 * 1024) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Upload 10 PDF files or less, under 8 MB total.",
+      );
+    }
+
+    const companySnap = await db.collection("companies").doc(companyId).get();
+    const company = companySnap.data() || {};
+    const companyGstin = callableString(
+      company.gstin || company.gstNo || company.gst,
+    );
+
+    // Loaded here so the other functions do not pay for it on cold start.
+    const {PDFParse} = await import("pdf-parse");
+    const texts: string[] = [];
+    for (const file of files) {
+      const parser = new PDFParse({data: Buffer.from(file, "base64")});
+      try {
+        texts.push((await parser.getText({pageJoiner: ""})).text);
+      } catch (error) {
+        throw new HttpsError(
+          "invalid-argument",
+          `Unable to read the PDF: ${String(error)}`,
+        );
+      } finally {
+        await parser.destroy();
+      }
+    }
+
+    const combinedText = texts.join("\n");
+    if (!combinedText.trim()) {
+      throw new HttpsError(
+        "not-found",
+        "No readable text found in the uploaded PDF.",
+      );
+    }
+
+    const invoiceNumbers = texts
+      .map((text) => parseInvoicePdfText(text, companyGstin).invoiceNumber)
+      .filter((value) => value);
+
+    return {
+      ...parseInvoicePdfText(combinedText, companyGstin),
+      invoiceNumbers: [...new Set(invoiceNumbers)],
+    };
+  },
+);
