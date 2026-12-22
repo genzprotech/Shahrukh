@@ -135,7 +135,9 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                                   if ((parsed['poNumber'] ?? '').toString().isNotEmpty) poNoCtrl.text = parsed['poNumber'].toString();
                                   if ((parsed['totalValue'] ?? '').toString().isNotEmpty) totalCtrl.text = parsed['totalValue'].toString();
                                 });
-                              } catch (_) {}
+                              } catch (e) {
+                                setDialogState(() => validationError = 'PDF parse error: $e');
+                              }
                             }
                           }
                         },
