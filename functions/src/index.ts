@@ -126,12 +126,8 @@ export const sendQuotationEmail = onCall({secrets: [gmailUser, gmailPass]}, asyn
   }
   await historyRef.set({type: "quotation", recipient: to, cc: callableString(request.data?.cc), bcc: callableString(request.data?.bcc), status: "delivered", sentAt: admin.firestore.FieldValue.serverTimestamp(), attemptedAt, attachments: attachments.map((item) => item.filename)}, {merge: true});
   const company = await db.collection("companies").doc(companyId).get();
-  const workspaceData = company.data() || {};
-  const isMemcoWorkspace = workspaceData.isMemcoWorkspace === true || callableString(workspaceData.workspaceType).toLowerCase() === "memco";
   const quoteRef = company.ref.collection("quotations").doc(quotationId);
-  if (isMemcoWorkspace) {
-    await quoteRef.set({emailStatus: "delivered", emailedAt: admin.firestore.FieldValue.serverTimestamp(), remindersEnabled: false, remindersStopped: true, reminderStopReason: "memco_workspace", nextReminderAt: null}, {merge: true});
-  } else {
+  {
     const sentAt = new Date();
     const next = nextQuotationReminderDate(sentAt);
     const endAt = new Date(sentAt.getTime() + 30 * 86400000);
@@ -230,9 +226,7 @@ export const processQuotationEmails = onSchedule({schedule: "every 15 minutes", 
         }
         await sendQuotationQueueItem(item.ref, data);
         const workspaceData = company.data() || {};
-        const isMemcoWorkspace = workspaceData.isMemcoWorkspace === true ||
-          callableString(workspaceData.workspaceType).toLowerCase() === "memco";
-        if (data.kind === "quotation_initial" && data.remindersEnabled === true && !isMemcoWorkspace) {
+        if (data.kind === "quotation_initial" && data.remindersEnabled === true) {
           const sentAt = new Date();
           const endAt = new Date(sentAt.getTime() + 30 * 86400000);
           const next = nextQuotationReminderDate(sentAt);
@@ -251,7 +245,7 @@ export const processQuotationEmails = onSchedule({schedule: "every 15 minutes", 
         } else if (data.kind === "quotation_initial") {
           await company.ref.collection("quotations").doc(callableString(data.quotationId)).set({
             emailStatus: "delivered", emailedAt: admin.firestore.FieldValue.serverTimestamp(),
-            remindersEnabled: false, remindersStopped: true, reminderStopReason: isMemcoWorkspace ? "memco_workspace" : "disabled",
+            remindersEnabled: false, remindersStopped: true, reminderStopReason: "disabled",
             nextReminderAt: null,
           }, {merge: true});
         } else if (data.kind === "quotation_reminder") {
