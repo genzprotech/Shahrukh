@@ -1,6 +1,9 @@
 // UI REVISION V2: Reference and Created columns removed; status is single-line; created date appears under creator.
 import 'package:flutter/material.dart';
+import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:QUIK/modules/finance/proforma_invoice/proforma_invoice_pdf_generator.dart';
+import 'package:QUIK/modules/sales/quotations/quotation_mail_service.dart';
 import 'package:QUIK/modules/finance/proforma_invoice/proforma_screen.dart';
 import 'package:QUIK/modules/finance/proforma_invoice/proforma_invoice_pdf_generator.dart';
 
@@ -541,6 +544,148 @@ class _ProformaListScreenState extends State<ProformaListScreen> {
     );
   }
 
+  Future<void> _openProformaEmailDialog(String docId, Map<String, dynamic> data) async {
+    final piNo = (data['proformaNumber'] ?? docId).toString();
+    final custName = (data['customerName'] ?? '').toString();
+    final totalAmt = ((data['grandTotal'] ?? data['totalAmount'] ?? 0) as num).toDouble();
+    final paidAmt = ((data['paidAmount'] ?? 0) as num).toDouble();
+    final pendingAmt = (totalAmt - paidAmt) < 0 ? 0.0 : (totalAmt - paidAmt);
+
+    String initialEmail = (data['customerEmail'] ?? data['email'] ?? '').toString().trim();
+    if (initialEmail.isEmpty && custName.isNotEmpty) {
+      final custSnap = await FirebaseFirestore.instance
+          .collection('companies')
+          .doc(widget.companyId)
+          .collection('customers')
+          .where('name', isEqualTo: custName)
+          .limit(1)
+          .get();
+      if (custSnap.docs.isNotEmpty) {
+        initialEmail = (custSnap.docs.first.data()['email'] ?? '').toString().trim();
+      }
+    }
+
+    final toCtrl = TextEditingController(text: initialEmail);
+    final ccCtrl = TextEditingController();
+    final subjCtrl = TextEditingController(text: 'Proforma Invoice $piNo');
+    final bodyCtrl = TextEditingController(
+      text: 'Dear $custName,\n\nPlease find attached Proforma Invoice $piNo for ₹${totalAmt.toStringAsFixed(2)} (Pending Balance: ₹${pendingAmt.toStringAsFixed(2)}).\n\nRegards,\nMEMCO',
+    );
+    bool sending = false;
+
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('Send Proforma Invoice $piNo'),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(controller: toCtrl, decoration: const InputDecoration(labelText: 'To *')),
+                  const SizedBox(height: 8),
+                  TextField(controller: ccCtrl, decoration: const InputDecoration(labelText: 'CC')),
+                  const SizedBox(height: 8),
+                  TextField(controller: subjCtrl, decoration: const InputDecoration(labelText: 'Subject *')),
+                  const SizedBox(height: 8),
+                  TextField(controller: bodyCtrl, maxLines: 5, decoration: const InputDecoration(labelText: 'Message')),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: sending ? null : () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+            ElevatedButton.icon(
+              onPressed: sending
+                  ? null
+                  : () async {
+                      final to = toCtrl.text.trim();
+                      if (to.isEmpty || !to.contains('@')) return;
+                      setDialogState(() => sending = true);
+                      try {
+                        final rawItems = data['items'];
+                        final parsedItems = rawItems is List
+                            ? rawItems.whereType<Map>().map((m) => ProformaLocalItem.fromMap(Map<String, dynamic>.from(m))).toList()
+                            : <ProformaLocalItem>[];
+                        final pdfBytes = await generateProformaPdf(data, parsedItems);
+                        final b64Pdf = base64Encode(pdfBytes);
+                        final result = await MicrosoftEmailApi().sendQuotation(
+                          companyId: widget.companyId,
+                          quotationId: docId,
+                          to: to,
+                          cc: ccCtrl.text.trim(),
+                          bcc: '',
+                          subject: subjCtrl.text.trim(),
+                          body: bodyCtrl.text,
+                          attachments: [
+                            {
+                              'filename': 'Proforma_${piNo.replaceAll('/', '_')}.pdf',
+                              'content': b64Pdf,
+                              'contentType': 'application/pdf',
+                            }
+                          ],
+                        );
+                        if (result['ok'] == true) {
+                          final now = DateTime.now();
+                          final nextAt = now.add(const Duration(days: 2));
+                          await FirebaseFirestore.instance
+                              .collection('companies')
+                              .doc(widget.companyId)
+                              .collection('proforma_invoices')
+                              .doc(docId)
+                              .set({
+                            'emailStatus': 'delivered',
+                            'emailedAt': FieldValue.serverTimestamp(),
+                            'emailHistory': FieldValue.arrayUnion([
+                              {
+                                'to': to,
+                                'cc': ccCtrl.text.trim(),
+                                'subject': subjCtrl.text.trim(),
+                                'sentAt': now.toIso8601String(),
+                                'status': 'delivered',
+                              }
+                            ]),
+                          }, SetOptions(merge: true));
+
+                          if (pendingAmt > 0) {
+                            await FirebaseFirestore.instance
+                                .collection('companies')
+                                .doc(widget.companyId)
+                                .collection('email_queue')
+                                .doc('proforma_reminder_$docId')
+                                .set({
+                              'companyId': widget.companyId,
+                              'proformaId': docId,
+                              'proformaNumber': piNo,
+                              'kind': 'proforma_reminder',
+                              'toEmail': to,
+                              'ccEmail': ccCtrl.text.trim(),
+                              'subject': 'Payment Reminder: Proforma Invoice $piNo',
+                              'body': 'Dear $custName,\n\nThis is a reminder for Proforma Invoice $piNo (Total: ₹${totalAmt.toStringAsFixed(2)}, Pending Balance: ₹${pendingAmt.toStringAsFixed(2)}).\n\nRegards,\nMEMCO',
+                              'intervalDays': 2,
+                              'status': 'pending',
+                              'scheduledAt': Timestamp.fromDate(nextAt),
+                              'createdAt': FieldValue.serverTimestamp(),
+                            }, SetOptions(merge: true));
+                          }
+                          if (ctx.mounted) Navigator.of(ctx).pop();
+                        }
+                      } finally {
+                        if (ctx.mounted) setDialogState(() => sending = false);
+                      }
+                    },
+              icon: const Icon(Icons.send, size: 16),
+              label: Text(sending ? 'Sending...' : 'Send Email'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _openProformaPreview(
       String docId,
       Map<String, dynamic> data,
@@ -589,6 +734,9 @@ class _ProformaListScreenState extends State<ProformaListScreen> {
         break;
       case 'view_pdf':
         await _openProformaPreview(doc.id, data);
+        break;
+      case 'send_email':
+        await _openProformaEmailDialog(doc.id, data);
         break;
       case 'approve':
         final confirm = await _confirmAction(
@@ -1630,6 +1778,17 @@ class _EnterpriseProformaRowState extends State<_EnterpriseProformaRow> {
       );
     }
 
+    menuItems.add(
+      const PopupMenuItem(
+        value: 'send_email',
+        height: 32,
+        child: _ProformaMenuItem(
+          icon: Icons.email_outlined,
+          label: 'Send Email',
+        ),
+      ),
+    );
+
     if (statLw == 'draft' || statLw == 'sent') {
       menuItems.add(const PopupMenuDivider(height: 8));
       menuItems.add(
@@ -1916,9 +2075,19 @@ class _EnterpriseProformaRowState extends State<_EnterpriseProformaRow> {
                 ),
               ),
               SizedBox(
-                width: _proformaGridActionWidth,
-                child: Center(
-                  child: PopupMenuButton<String>(
+                width: _proformaGridActionWidth + 28,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                      tooltip: 'Send Email',
+                      icon: const Icon(Icons.email_outlined, size: 18),
+                      onPressed: () => widget.onAction('send_email'),
+                    ),
+                    PopupMenuButton<String>(
                     padding: EdgeInsets.zero,
                     tooltip: 'Actions',
                     icon: Icon(
@@ -1935,6 +2104,7 @@ class _EnterpriseProformaRowState extends State<_EnterpriseProformaRow> {
                     onSelected: widget.onAction,
                     itemBuilder: (context) => _buildMenu(status),
                   ),
+                  ],
                 ),
               ),
             ],
