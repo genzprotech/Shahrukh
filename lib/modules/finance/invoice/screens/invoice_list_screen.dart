@@ -69,7 +69,7 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
     final lrCtrl = TextEditingController();
     final transporterCtrl = TextEditingController();
     final poNoCtrl = TextEditingController();
-    String? pickedFileName;
+    List<String> pickedFileNames = [];
     String uploadType = 'PDF';
     bool historicalMode = true;
     bool saving = false;
@@ -106,14 +106,15 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           final res = await FilePicker.platform.pickFiles(
                             type: FileType.custom,
                             allowedExtensions: uploadType == 'PDF' ? ['pdf'] : ['xlsx', 'csv'],
+                            allowMultiple: uploadType == 'PDF',
                             withData: true,
                           );
                           if (res != null && res.files.isNotEmpty) {
-                            setDialogState(() => pickedFileName = res.files.first.name);
+                            setDialogState(() => pickedFileNames = res.files.map((f) => f.name).toList());
                           }
                         },
                         icon: const Icon(Icons.attach_file, size: 16),
-                        label: Text(pickedFileName ?? 'Choose File'),
+                        label: Text(pickedFileNames.isEmpty ? 'Choose File(s)' : '${pickedFileNames.length} file(s) selected'),
                       ),
                     ],
                   ),
@@ -255,7 +256,7 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                             'lrNumber': lrCtrl.text.trim(),
                             'transporterName': transporterCtrl.text.trim(),
                           },
-                          'uploadedFileName': pickedFileName ?? '',
+                          'uploadedFileNames': pickedFileNames,
                           'items': [
                             {
                               'productName': prodCtrl.text.trim(),
