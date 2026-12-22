@@ -168,9 +168,9 @@ app.post("/api/auth/microsoft/disconnect", authenticate, asyncRoute(async (req, 
   res.json({ok: true});
 }));
 
-async function sendAndLog({companyId, quotationId, uid, mail, kind, internalOnly, trackThread}) {
+async function sendAndLog({companyId, quotationId, proformaId, uid, mail, kind, internalOnly, trackThread}) {
   const logRef = db.collection("companies").doc(companyId).collection("email_transactions").doc();
-  await logRef.set({kind, quotationId: quotationId || null, sender: graph.sender, recipient: mail.to, cc: mail.cc, bcc: mail.bcc, subject: mail.subject, attachmentNames: mail.attachments.map((item) => item.filename), status: "sending", requestedBy: uid, attemptedAt: admin.firestore.FieldValue.serverTimestamp()});
+  await logRef.set({kind, quotationId: quotationId || null, ...(proformaId ? {proformaId} : {}), sender: graph.sender, recipient: mail.to, cc: mail.cc, bcc: mail.bcc, subject: mail.subject, attachmentNames: mail.attachments.map((item) => item.filename), status: "sending", requestedBy: uid, attemptedAt: admin.firestore.FieldValue.serverTimestamp()});
   try {
     const messageId = await graph.sendMail(companyId, mail, {internalOnly, trackThread});
     await logRef.set({status: "sent", sentAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
@@ -218,6 +218,27 @@ app.post("/api/email/quotation", authenticate, asyncRoute(async (req, res) => {
     reminderWarning = "Offer sent. Follow-up setup failed. Review the quotation before retrying.";
   }
   res.json({ok: true, transactionId, remindersScheduled, reminderWarning});
+}));
+
+app.post("/api/email/proforma", authenticate, asyncRoute(async (req, res) => {
+  const companyId = stringValue(req.body.companyId);
+  const proformaId = stringValue(req.body.proformaId);
+  await assertMemcoAccess(req.erpUser.uid, companyId);
+  if (!proformaId) throw Object.assign(new Error("Proforma invoice is required"), {status: 400});
+  const proforma = await db.collection("companies").doc(companyId).collection("proforma_invoices").doc(proformaId).get();
+  if (!proforma.exists || proforma.data().isDeleted === true) {
+    throw Object.assign(new Error("Proforma invoice was not found"), {status: 404});
+  }
+  const mail = validateMailPayload(req.body);
+  const sentAt = Date.now();
+  const {transactionId} = await sendAndLog({companyId, proformaId, uid: req.erpUser.uid, mail, kind: "proforma"});
+  try {
+    await proforma.ref.update({emailStatus: "delivered", emailedAt: new Date(sentAt)});
+  } catch (error) {
+    // The email is already out, so do not report a failed send.
+    console.error("Proforma email accepted but status update failed", {transactionId, code: error.code || "status_update_failed"});
+  }
+  res.json({ok: true, transactionId});
 }));
 
 app.use("/api", (req, res) => res.status(404).json({error: "API route not found", code: "NOT_FOUND"}));

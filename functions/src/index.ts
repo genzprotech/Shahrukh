@@ -182,6 +182,16 @@ async function quotationHasStopped(companyId: string, quotationId: string): Prom
   return !sales.empty || !purchases.empty || data.remindersStopped === true;
 }
 
+async function proformaHasStopped(companyId: string, proformaId: string): Promise<boolean> {
+  const proformas = db.collection("companies").doc(companyId).collection("proforma_invoices");
+  const proforma = await proformas.doc(proformaId).get();
+  const data = proforma.data();
+  if (!data || data.isDeleted === true) return true;
+  if (["rejected", "cancelled", "converted"].includes(callableString(data.status).toLowerCase())) return true;
+  const revisions = await proformas.where("referenceProformaId", "==", proformaId).limit(1).get();
+  return !revisions.empty;
+}
+
 async function sendQuotationQueueItem(ref: FirebaseFirestore.DocumentReference,
   data: FirebaseFirestore.DocumentData): Promise<void> {
   const transporter = buildTransporter();
@@ -225,6 +235,12 @@ export const processQuotationEmails = onSchedule({schedule: "every 15 minutes", 
         // Reminders scheduled by hand from Reminder Management have no linked quotation.
         if (data.kind === "quotation_reminder" && callableString(data.quotationId) &&
           await quotationHasStopped(company.id, callableString(data.quotationId))) {
+          await item.ref.set({status: "stopped", stoppedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
+          continue;
+        }
+        // Reminders scheduled by hand have no linked proforma either.
+        if (data.kind === "proforma_reminder" && callableString(data.proformaId) &&
+          await proformaHasStopped(company.id, callableString(data.proformaId))) {
           await item.ref.set({status: "stopped", stoppedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
           continue;
         }
