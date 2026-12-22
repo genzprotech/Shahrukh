@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -59,6 +61,15 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
     final rateCtrl = TextEditingController(text: '0');
     final gstCtrl = TextEditingController(text: '0');
     final totalCtrl = TextEditingController(text: '0');
+    final gstinCtrl = TextEditingController();
+    final posCtrl = TextEditingController();
+    final irnCtrl = TextEditingController();
+    final ackNoCtrl = TextEditingController();
+    final ewayCtrl = TextEditingController();
+    final lrCtrl = TextEditingController();
+    final transporterCtrl = TextEditingController();
+    final poNoCtrl = TextEditingController();
+    String? pickedFileName;
     String uploadType = 'PDF';
     bool historicalMode = true;
     bool saving = false;
@@ -88,6 +99,21 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                         label: const Text('Bulk Excel'),
                         selected: uploadType == 'EXCEL',
                         onSelected: (_) => setDialogState(() => uploadType = 'EXCEL'),
+                      ),
+                      const Spacer(),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final res = await FilePicker.platform.pickFiles(
+                            type: FileType.custom,
+                            allowedExtensions: uploadType == 'PDF' ? ['pdf'] : ['xlsx', 'csv'],
+                            withData: true,
+                          );
+                          if (res != null && res.files.isNotEmpty) {
+                            setDialogState(() => pickedFileName = res.files.first.name);
+                          }
+                        },
+                        icon: const Icon(Icons.attach_file, size: 16),
+                        label: Text(pickedFileName ?? 'Choose File'),
                       ),
                     ],
                   ),
@@ -131,6 +157,38 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                       Expanded(child: TextField(controller: gstCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'GST'))),
                       const SizedBox(width: 8),
                       Expanded(child: TextField(controller: totalCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Total *'))),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: gstinCtrl, decoration: const InputDecoration(labelText: 'Customer GSTIN'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: posCtrl, decoration: const InputDecoration(labelText: 'Place of Supply'))),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: irnCtrl, decoration: const InputDecoration(labelText: 'IRN'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: ackNoCtrl, decoration: const InputDecoration(labelText: 'Ack No'))),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: ewayCtrl, decoration: const InputDecoration(labelText: 'E-Way Bill No'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: lrCtrl, decoration: const InputDecoration(labelText: 'LR / Consignment No'))),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: transporterCtrl, decoration: const InputDecoration(labelText: 'Transporter'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: poNoCtrl, decoration: const InputDecoration(labelText: 'PO Number'))),
                     ],
                   ),
                 ],
@@ -187,6 +245,17 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           'invoiceDate': dateCtrl.text.trim(),
                           'customerName': cust,
                           'billToName': cust,
+                          'billToGstin': gstinCtrl.text.trim(),
+                          'placeOfSupply': posCtrl.text.trim(),
+                          'irn': irnCtrl.text.trim(),
+                          'ackNo': ackNoCtrl.text.trim(),
+                          'ewayBillNumber': ewayCtrl.text.trim(),
+                          'poNumber': poNoCtrl.text.trim(),
+                          'transportDetails': {
+                            'lrNumber': lrCtrl.text.trim(),
+                            'transporterName': transporterCtrl.text.trim(),
+                          },
+                          'uploadedFileName': pickedFileName ?? '',
                           'items': [
                             {
                               'productName': prodCtrl.text.trim(),
