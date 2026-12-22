@@ -23,11 +23,12 @@ class RecordPaymentController extends ChangeNotifier {
   List<DocumentSnapshot> filteredInvoices = [];
   Set<String> availableCurrencies = {};
 
-  String selectedCurrency = 'USD';
+  String selectedCurrency = 'INR';
   final exchangeRateCtrl = TextEditingController(text: '1.0');
   double baseAmountInr = 0.0;
 
   final amountCtrl = TextEditingController();
+  final tdsCtrl = TextEditingController();
   final referenceCtrl = TextEditingController();
   final notesCtrl = TextEditingController();
 
@@ -40,6 +41,16 @@ class RecordPaymentController extends ChangeNotifier {
   double totalAllocated = 0.0;
   double advanceAmount = 0.0;
 
+  /// Editing a payment never changes its invoices, so TDS stays as recorded.
+  bool isEdit = false;
+
+  double get tdsDeducted => double.tryParse(tdsCtrl.text.trim()) ?? 0.0;
+
+  /// Cash plus TDS: both settle the customer's invoices.
+  double get settledAmount => totalReceived + (isEdit ? 0.0 : tdsDeducted);
+
+  bool get isTdsUnallocated => !isEdit && tdsDeducted > totalAllocated + 0.01;
+
   // 🔥 SAFETY NET: Prevents crashes if Firestore returns an int or string instead of double
   double _parseDouble(dynamic value) {
     if (value == null) return 0.0;
@@ -50,15 +61,22 @@ class RecordPaymentController extends ChangeNotifier {
 
   RecordPaymentController({required this.companyId, required this.userUid}) {
     amountCtrl.addListener(_calculateTotals);
+    tdsCtrl.addListener(_calculateTotals);
     exchangeRateCtrl.addListener(_calculateTotals);
     _loadCustomers();
   }
 
   void notifyUi() => notifyListeners();
 
+  bool _isTaxInvoice(DocumentSnapshot doc) => doc.reference.parent.id == 'tax_invoices';
+
+  String _invoiceCurrency(DocumentSnapshot doc) => PaymentService.invoiceCurrency(
+      doc.data() as Map<String, dynamic>, isTaxInvoice: _isTaxInvoice(doc));
+
   @override
   void dispose() {
     amountCtrl.dispose();
+    tdsCtrl.dispose();
     exchangeRateCtrl.dispose();
     referenceCtrl.dispose();
     notesCtrl.dispose();
@@ -79,8 +97,9 @@ class RecordPaymentController extends ChangeNotifier {
     }
     allocationCtrls.clear();
     amountCtrl.clear();
+    tdsCtrl.clear();
     exchangeRateCtrl.text = '1.0';
-    selectedCurrency = 'USD';
+    selectedCurrency = 'INR';
     _calculateTotals();
   }
 
@@ -122,22 +141,34 @@ class RecordPaymentController extends ChangeNotifier {
       final snap = await FirebaseFirestore.instance
           .collection('companies').doc(companyId).collection('export_invoices')
           .get();
+      final taxInvoices = FirebaseFirestore.instance
+          .collection('companies').doc(companyId).collection('tax_invoices');
+      // Uploaded invoices may only have the customer name, so look up both.
+      final taxSnaps = await Future.wait([
+        taxInvoices.where('customerName', isEqualTo: selectedCustomerName).get(),
+        if (customerId.isNotEmpty) taxInvoices.where('customerId', isEqualTo: customerId).get(),
+      ]);
+      final taxDocs = {
+        for (final taxSnap in taxSnaps)
+          for (final doc in taxSnap.docs) doc.id: doc,
+      };
 
-      final rawDocs = snap.docs;
+      final rawDocs = [...snap.docs, ...taxDocs.values];
 
       allUnpaidInvoices = rawDocs.where((doc) {
         final data = doc.data();
+        final isTaxInvoice = _isTaxInvoice(doc);
 
-        final customerDataName = (data['buyer']?['name'] ?? '')
+        final customerDataName = (data['buyer']?['name'] ?? data['customerName'] ?? '')
             .toString()
             .trim()
             .toLowerCase();
 
         final selected = selectedCustomerName.trim().toLowerCase();
-        if (customerDataName != selected) return false;
+        final sameCustomerId = isTaxInvoice && customerId.isNotEmpty && data['customerId'] == customerId;
+        if (customerDataName != selected && !sameCustomerId) return false;
 
-        final status = (data['paymentStatus'] ?? '').toString().toUpperCase();
-        if (!(status == 'UNPAID' || status == 'PARTIAL' || status == 'PARTIALLY PAID')) return false;
+        if (!PaymentService.isOpenInvoice(data, isTaxInvoice: isTaxInvoice)) return false;
 
         double out = data.containsKey('amountOutstanding')
             ? _parseDouble(data['amountOutstanding'])
@@ -163,13 +194,11 @@ class RecordPaymentController extends ChangeNotifier {
       });
 
       for (var doc in allUnpaidInvoices) {
-        final data = doc.data() as Map<String, dynamic>;
-        String curr = data['currency'] ?? 'USD';
-        availableCurrencies.add(curr);
+        availableCurrencies.add(_invoiceCurrency(doc));
       }
 
       if (availableCurrencies.isNotEmpty) {
-        selectedCurrency = availableCurrencies.length == 1 ? availableCurrencies.first : (availableCurrencies.contains('USD') ? 'USD' : availableCurrencies.first);
+        selectedCurrency = availableCurrencies.length == 1 ? availableCurrencies.first : (availableCurrencies.contains('INR') ? 'INR' : availableCurrencies.first);
       }
 
       _filterInvoicesByCurrency(prefillInvoiceId: prefillInvoiceId);
@@ -203,13 +232,12 @@ class RecordPaymentController extends ChangeNotifier {
     allocationCtrls.clear();
 
     filteredInvoices = allUnpaidInvoices.where((doc) {
-      final data = doc.data() as Map<String, dynamic>;
-      return (data['currency'] ?? 'USD') == selectedCurrency;
+      return _invoiceCurrency(doc) == selectedCurrency;
     }).toList();
 
     if (filteredInvoices.isEmpty) {
       totalAllocated = 0.0;
-      advanceAmount = totalReceived;
+      advanceAmount = settledAmount;
     }
 
     for (var doc in filteredInvoices) {
@@ -258,7 +286,7 @@ class RecordPaymentController extends ChangeNotifier {
       totalAllocated += double.tryParse(ctrl.text) ?? 0.0;
     }
 
-    advanceAmount = totalReceived - totalAllocated;
+    advanceAmount = settledAmount - totalAllocated;
     if (advanceAmount < 0) advanceAmount = 0.0;
 
     notifyListeners();
@@ -273,8 +301,9 @@ class RecordPaymentController extends ChangeNotifier {
 
   bool get isValidToSave {
     if (selectedCustomerId.isEmpty && selectedCustomerName.isEmpty) return false;
-    if (totalReceived <= 0) return false;
-    if (totalAllocated > totalReceived + 0.01) return false;
+    if (totalReceived <= 0 && tdsDeducted <= 0) return false;
+    if (totalAllocated > settledAmount + 0.01) return false;
+    if (isTdsUnallocated) return false;
 
     double exRate = double.tryParse(exchangeRateCtrl.text) ?? 0.0;
 
@@ -307,6 +336,7 @@ class RecordPaymentController extends ChangeNotifier {
         id: '', companyId: companyId, customerId: selectedCustomerId, customerName: selectedCustomerName,
         receiptNumber: 'REC-${DateTime.now().millisecondsSinceEpoch.toString().substring(5)}',
         paymentDate: paymentDate, totalAmount: totalReceived, allocatedAmount: totalAllocated, advanceAmount: advanceAmount,
+        tdsDeducted: tdsDeducted,
         currency: selectedCurrency, exchangeRate: exRate, amountInr: baseAmountInr,
         paymentMode: paymentMode, referenceNo: referenceCtrl.text.trim(), notes: notesCtrl.text.trim(),
         createdBy: userUid, createdAt: DateTime.now(),

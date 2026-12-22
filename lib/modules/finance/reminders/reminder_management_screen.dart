@@ -2,6 +2,26 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+/// Finds the CRM customer behind a quotation, proforma or invoice, by id first
+/// and then by name.
+Map<String, String>? findReminderCustomer(
+  List<Map<String, String>> customers, {
+  required String id,
+  required String name,
+}) {
+  if (id.isNotEmpty) {
+    for (final c in customers) {
+      if (c['id'] == id) return c;
+    }
+  }
+  final wanted = name.trim().toLowerCase();
+  if (wanted.isEmpty) return null;
+  for (final c in customers) {
+    if ((c['name'] ?? '').trim().toLowerCase() == wanted) return c;
+  }
+  return null;
+}
+
 class ReminderManagementScreen extends StatefulWidget {
   final String companyId;
 
@@ -93,6 +113,8 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
 
   void _openScheduleDialog({required String kind}) {
     final toCtrl = TextEditingController();
+    final ccCtrl = TextEditingController();
+    final bccCtrl = TextEditingController();
     final refCtrl = TextEditingController();
     final subjectCtrl = TextEditingController(
       text: kind == 'outstanding_reminder'
@@ -103,10 +125,14 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
     );
     int intervalDays = kind == 'proforma_reminder' ? 2 : 7;
     int intervalHours = 0;
+    // Follows the interval until the user picks a date.
+    DateTime startDateTime = DateTime.now().add(Duration(days: intervalDays));
+    bool startPicked = false;
     String customerId = '';
     String customerName = '';
     String mobile = '';
-    DateTime startDateTime = DateTime.now().add(Duration(days: intervalDays));
+    TextEditingController? custFieldCtrl;
+    List<Map<String, String>> customerOptions = [];
 
     showDialog(
       context: context,
@@ -119,106 +145,215 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                   : 'Schedule Quotation Reminder'),
           content: SizedBox(
             width: 440,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                  stream: FirebaseFirestore.instance
-                      .collection('companies')
-                      .doc(widget.companyId)
-                      .collection('customers')
-                      .limit(500)
-                      .snapshots(),
-                  builder: (context, custSnap) {
-                    final options = (custSnap.data?.docs ?? []).map((d) {
-                      final data = d.data();
-                      return {
-                        'id': d.id,
-                        'name': _customerName(data, d.id),
-                        'email': _customerEmail(data),
-                        'mobile': (data['phone'] ?? data['companyPhone'] ?? data['mobile'] ?? '').toString(),
-                      };
-                    }).toList();
-                    return Autocomplete<Map<String, String>>(
-                      displayStringForOption: (o) => o['name'] ?? '',
-                      optionsBuilder: (textEditingValue) {
-                        final q = textEditingValue.text.trim().toLowerCase();
-                        if (q.isEmpty) return options.take(25);
-                        return options.where((o) =>
-                            (o['name'] ?? '').toLowerCase().contains(q) ||
-                            (o['email'] ?? '').toLowerCase().contains(q));
-                      },
-                      fieldViewBuilder: (ctx, ctrl, focus, onSubmit) => TextField(
-                        controller: ctrl,
-                        focusNode: focus,
-                        decoration: const InputDecoration(
-                          labelText: 'Search Customer Name (CRM)',
-                          prefixIcon: Icon(Icons.search, size: 18),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                    stream: FirebaseFirestore.instance
+                        .collection('companies')
+                        .doc(widget.companyId)
+                        .collection('customers')
+                        .limit(500)
+                        .snapshots(),
+                    builder: (context, custSnap) {
+                      final custDocs = custSnap.data?.docs ?? [];
+                      final options = custDocs.map((d) {
+                        final data = d.data();
+                        return {
+                          'id': d.id,
+                          'name': _customerName(data, d.id),
+                          'email': _customerEmail(data),
+                          'mobile': (data['phone'] ?? data['companyPhone'] ?? data['mobile'] ?? '').toString(),
+                        };
+                      }).toList();
+                      customerOptions = options;
+                      return Autocomplete<Map<String, String>>(
+                        displayStringForOption: (o) => o['name'] ?? '',
+                        optionsBuilder: (textEditingValue) {
+                          final q = textEditingValue.text.trim().toLowerCase();
+                          if (q.isEmpty) return options.take(25);
+                          return options.where((o) =>
+                              (o['name'] ?? '').toLowerCase().contains(q) ||
+                              (o['email'] ?? '').toLowerCase().contains(q));
+                        },
+                        fieldViewBuilder: (ctx, ctrl, focus, onSubmit) {
+                          custFieldCtrl = ctrl;
+                          return TextField(
+                            controller: ctrl,
+                            focusNode: focus,
+                            onChanged: (v) {
+                              // Typing over a picked customer must not keep its id or mobile.
+                              customerId = '';
+                              customerName = v.trim();
+                              mobile = '';
+                            },
+                            decoration: const InputDecoration(
+                              labelText: 'Search Customer Name (CRM)',
+                              prefixIcon: Icon(Icons.search, size: 18),
+                            ),
+                          );
+                        },
+                        onSelected: (opt) {
+                          customerId = opt['id'] ?? '';
+                          customerName = opt['name'] ?? '';
+                          mobile = opt['mobile'] ?? '';
+                          toCtrl.text = opt['email'] ?? '';
+                        },
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(controller: toCtrl, decoration: const InputDecoration(labelText: 'Recipient Email *')),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: ccCtrl, decoration: const InputDecoration(labelText: 'CC'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: bccCtrl, decoration: const InputDecoration(labelText: 'BCC'))),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                    stream: FirebaseFirestore.instance
+                        .collection('companies')
+                        .doc(widget.companyId)
+                        .collection(kind == 'quotation_reminder'
+                            ? 'quotations'
+                            : kind == 'proforma_reminder'
+                                ? 'proforma_invoices'
+                                : 'outstanding')
+                        .limit(300)
+                        .snapshots(),
+                    builder: (context, qSnap) {
+                      final docs = (qSnap.data?.docs ?? []).where((d) {
+                        if (kind == 'outstanding_reminder') {
+                          final bal = (d.data()['outstandingAmount'] as num?)?.toDouble() ?? 0.0;
+                          return bal > 0;
+                        }
+                        return true;
+                      }).toList();
+                      final refOptions = docs.map((d) {
+                        final data = d.data();
+                        final numStr = (data['quoteNumber'] ??
+                                data['quotationNumber'] ??
+                                data['proformaNumber'] ??
+                                data['invoiceNumber'] ??
+                                '')
+                            .toString()
+                            .trim();
+                        final cName = (data['clientName'] ?? data['customerName'] ?? '').toString().trim();
+                        final cEmail = (data['contactEmail'] ?? data['clientEmail'] ?? data['email'] ?? '').toString().trim();
+                        return {
+                          'num': numStr,
+                          'customerName': cName,
+                          'email': cEmail,
+                          'customerId': (data['customerId'] ?? '').toString(),
+                        };
+                      }).where((m) => m['num']!.isNotEmpty).toList();
+
+                      return Autocomplete<Map<String, String>>(
+                        displayStringForOption: (o) => o['num'] ?? '',
+                        optionsBuilder: (val) {
+                          final q = val.text.trim().toLowerCase();
+                          if (q.isEmpty) return refOptions.take(25);
+                          return refOptions.where((o) =>
+                              (o['num'] ?? '').toLowerCase().contains(q) ||
+                              (o['customerName'] ?? '').toLowerCase().contains(q));
+                        },
+                        fieldViewBuilder: (ctx, ctrl, focus, onSubmit) => TextField(
+                          controller: ctrl,
+                          focusNode: focus,
+                          onChanged: (v) => refCtrl.text = v,
+                          decoration: InputDecoration(
+                            labelText: kind == 'quotation_reminder'
+                                ? 'Quotation No.'
+                                : kind == 'proforma_reminder'
+                                    ? 'Proforma Invoice No.'
+                                    : 'Invoice No. (Outstanding)',
+                            prefixIcon: const Icon(Icons.search, size: 18),
+                          ),
                         ),
-                      ),
-                      onSelected: (opt) {
-                        customerId = opt['id'] ?? '';
-                        customerName = opt['name'] ?? '';
-                        mobile = opt['mobile'] ?? '';
-                        final email = opt['email'] ?? '';
-                        if (email.isNotEmpty) toCtrl.text = email;
-                      },
-                    );
-                  },
-                ),
-                const SizedBox(height: 8),
-                TextField(controller: toCtrl, decoration: const InputDecoration(labelText: 'Recipient Email *')),
-                const SizedBox(height: 8),
-                TextField(controller: refCtrl, decoration: const InputDecoration(labelText: 'Invoice / Proforma No.')),
-                const SizedBox(height: 8),
-                TextField(controller: subjectCtrl, decoration: const InputDecoration(labelText: 'Subject')),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<int>(
-                  initialValue: intervalHours > 0 ? -1 : intervalDays,
-                  decoration: const InputDecoration(labelText: 'Reminder Interval'),
-                  items: const [
-                    DropdownMenuItem(value: -1, child: Text('Hourly (1 hour)')),
-                    DropdownMenuItem(value: 1, child: Text('Daily (1 day)')),
-                    DropdownMenuItem(value: 2, child: Text('Alternate-day (2 days)')),
-                    DropdownMenuItem(value: 3, child: Text('Every 3 days')),
-                    DropdownMenuItem(value: 7, child: Text('Weekly (7 days)')),
-                    DropdownMenuItem(value: 30, child: Text('Monthly (30 days)')),
-                  ],
-                  onChanged: (v) => setDialogState(() {
-                    if (v == -1) {
-                      intervalHours = 1;
-                      intervalDays = 0;
-                    } else {
-                      intervalHours = 0;
-                      intervalDays = v ?? 2;
-                    }
-                  }),
-                ),
-                const SizedBox(height: 8),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Start Date & Time', style: TextStyle(fontSize: 13)),
-                  subtitle: Text('$startDateTime'.split('.').first),
-                  trailing: const Icon(Icons.schedule),
-                  onTap: () async {
-                    final d = await showDatePicker(
-                      context: ctx,
-                      initialDate: startDateTime,
-                      firstDate: DateTime.now().subtract(const Duration(days: 1)),
-                      lastDate: DateTime.now().add(const Duration(days: 365)),
-                    );
-                    if (d == null || !ctx.mounted) return;
-                    final t = await showTimePicker(
-                      context: ctx,
-                      initialTime: TimeOfDay.fromDateTime(startDateTime),
-                    );
-                    if (!ctx.mounted) return;
-                    setDialogState(() {
-                      startDateTime = DateTime(d.year, d.month, d.day, t?.hour ?? 9, t?.minute ?? 0);
-                    });
-                  },
-                ),
-              ],
+                        onSelected: (sel) {
+                          refCtrl.text = sel['num'] ?? '';
+                          // Replace every customer field, so nothing is left over from
+                          // an earlier choice and sent to the wrong customer.
+                          final match = findReminderCustomer(
+                            customerOptions,
+                            id: sel['customerId'] ?? '',
+                            name: sel['customerName'] ?? '',
+                          );
+                          customerName = (sel['customerName'] ?? '').isNotEmpty
+                              ? sel['customerName']!
+                              : (match?['name'] ?? '');
+                          custFieldCtrl?.text = customerName;
+                          customerId = (sel['customerId'] ?? '').isNotEmpty
+                              ? sel['customerId']!
+                              : (match?['id'] ?? '');
+                          mobile = match?['mobile'] ?? '';
+                          toCtrl.text = (sel['email'] ?? '').isNotEmpty
+                              ? sel['email']!
+                              : (match?['email'] ?? '');
+                        },
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(controller: subjectCtrl, decoration: const InputDecoration(labelText: 'Subject')),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<int>(
+                    initialValue: intervalHours > 0 ? -1 : intervalDays,
+                    decoration: const InputDecoration(labelText: 'Reminder Interval'),
+                    items: const [
+                      DropdownMenuItem(value: -1, child: Text('Hourly (1 hour)')),
+                      DropdownMenuItem(value: 1, child: Text('Daily (1 day)')),
+                      DropdownMenuItem(value: 2, child: Text('Alternate-day (2 days)')),
+                      DropdownMenuItem(value: 3, child: Text('Every 3 days')),
+                      DropdownMenuItem(value: 7, child: Text('Weekly (7 days)')),
+                      DropdownMenuItem(value: 30, child: Text('Monthly (30 days)')),
+                    ],
+                    onChanged: (v) => setDialogState(() {
+                      if (v == -1) {
+                        intervalHours = 1;
+                        intervalDays = 0;
+                      } else {
+                        intervalHours = 0;
+                        intervalDays = v ?? 2;
+                      }
+                      if (!startPicked) {
+                        startDateTime = DateTime.now().add(
+                          intervalHours > 0 ? Duration(hours: intervalHours) : Duration(days: intervalDays),
+                        );
+                      }
+                    }),
+                  ),
+                  const SizedBox(height: 8),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Start Date & Time', style: TextStyle(fontSize: 13)),
+                    subtitle: Text('$startDateTime'.split('.').first),
+                    trailing: const Icon(Icons.schedule),
+                    onTap: () async {
+                      final d = await showDatePicker(
+                        context: ctx,
+                        initialDate: startDateTime,
+                        firstDate: DateTime.now().subtract(const Duration(days: 1)),
+                        lastDate: DateTime.now().add(const Duration(days: 365)),
+                      );
+                      if (d == null || !ctx.mounted) return;
+                      final t = await showTimePicker(
+                        context: ctx,
+                        initialTime: TimeOfDay.fromDateTime(startDateTime),
+                      );
+                      if (!ctx.mounted) return;
+                      setDialogState(() {
+                        startPicked = true;
+                        startDateTime = DateTime(d.year, d.month, d.day, t?.hour ?? 9, t?.minute ?? 0);
+                      });
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
           actions: [
@@ -256,6 +391,8 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                   'companyId': widget.companyId,
                   'kind': kind,
                   'toEmail': toCtrl.text.trim(),
+                  'ccEmail': ccCtrl.text.trim(),
+                  'bccEmail': bccCtrl.text.trim(),
                   'invoiceNumber': refNo,
                   if (customerId.isNotEmpty) 'customerId': customerId,
                   if (customerName.isNotEmpty) 'customerName': customerName,

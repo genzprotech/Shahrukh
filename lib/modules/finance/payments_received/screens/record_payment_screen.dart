@@ -84,6 +84,8 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
 
   void _prefillExistingPayment() {
     final p = widget.existingPayment!;
+    _ctrl.isEdit = true;
+    if (p.tdsDeducted > 0) _ctrl.tdsCtrl.text = p.tdsDeducted.toString();
     _ctrl.selectedCurrency = p.currency;
     _ctrl.amountCtrl.text = p.totalAmount.toString();
     _ctrl.paymentMode = p.paymentMode;
@@ -392,12 +394,28 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
                                             ? FilteringTextInputFormatter.digitsOnly
                                             : FilteringTextInputFormatter.allow(RegExp('^\\d+(\\.\\d{0,$selectedDecimals})?\$')),
                                       ],
-                                      validator: (v) => (double.tryParse((v ?? '').toString().trim()) ?? 0) <= 0 ? 'Enter a valid amount' : null,
+                                      validator: (v) {
+                                        final amt = double.tryParse((v ?? '').toString().trim()) ?? 0;
+                                        return (amt <= 0 && _ctrl.tdsDeducted <= 0) ? 'Enter a valid amount or TDS' : null;
+                                      },
                                     ),
                                   ),
                                 ],
                               ),
                             ),
+                          ),
+
+                          const SizedBox(height: 16),
+                          TextFormField(
+                            controller: _ctrl.tdsCtrl,
+                            readOnly: isEdit,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            inputFormatters: [
+                              selectedDecimals == 0
+                                  ? FilteringTextInputFormatter.digitsOnly
+                                  : FilteringTextInputFormatter.allow(RegExp('^\\d+(\\.\\d{0,$selectedDecimals})?\$')),
+                            ],
+                            decoration: _inputDecoration('TDS Deducted ($_currencySymbol) (Optional)', icon: Icons.receipt_outlined),
                           ),
 
                           const SizedBox(height: 32),
@@ -495,8 +513,8 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
                                   child: Tooltip(
                                     message: "Automatically allocate payment to oldest invoices first",
                                     child: FilledButton.tonalIcon(
-                                      onPressed: _ctrl.totalReceived > 0 ? () {
-                                        double remaining = _ctrl.totalReceived;
+                                      onPressed: _ctrl.settledAmount > 0 ? () {
+                                        double remaining = _ctrl.settledAmount;
 
                                         // Sort by Date (FIFO)
                                         final sortedDocs = List<DocumentSnapshot>.from(_ctrl.filteredInvoices);
@@ -798,7 +816,7 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_ctrl.totalAllocated > _ctrl.totalReceived + 0.01)
+        if (_ctrl.totalAllocated > _ctrl.settledAmount + 0.01)
           Container(
               padding: const EdgeInsets.all(12),
               margin: const EdgeInsets.only(bottom: 16),
@@ -1024,16 +1042,18 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
     return ListenableBuilder(
         listenable: _ctrl,
         builder: (context, _) {
-          bool isOverAllocated = _ctrl.totalAllocated > _ctrl.totalReceived + 0.01;
+          bool isOverAllocated = _ctrl.totalAllocated > _ctrl.settledAmount + 0.01;
           bool isAdvanceOnly = _ctrl.totalReceived > 0 && _ctrl.totalAllocated == 0;
 
-          double unallocated = _ctrl.totalReceived - _ctrl.totalAllocated;
+          double unallocated = _ctrl.settledAmount - _ctrl.totalAllocated;
           if (unallocated < 0) unallocated = 0;
 
           String disableReason = '';
           if (!_ctrl.isValidToSave) {
-            if (_ctrl.totalReceived <= 0) {
-              disableReason = "Enter Amount Received";
+            if (_ctrl.totalReceived <= 0 && _ctrl.tdsDeducted <= 0) {
+              disableReason = "Enter Amount Received or TDS";
+            } else if (_ctrl.isTdsUnallocated) {
+              disableReason = "Allocate the TDS to an invoice";
             } else if (double.tryParse(_ctrl.exchangeRateCtrl.text.trim()) == null || double.tryParse(_ctrl.exchangeRateCtrl.text.trim())! <= 0) {
               disableReason = "Enter Valid Exchange Rate";
             } else if (isOverAllocated) {
@@ -1073,6 +1093,10 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
                         children: [
                           _buildSummaryStat("Received", _ctrl.totalReceived, _ctrl.selectedCurrency, _kText, isHero: true),
                           _buildVerticalDivider(),
+                          if (_ctrl.tdsDeducted > 0) ...[
+                            _buildSummaryStat("TDS", _ctrl.tdsDeducted, _ctrl.selectedCurrency, _kText),
+                            _buildVerticalDivider(),
+                          ],
                           _buildSummaryStat("Allocated", _ctrl.totalAllocated, _ctrl.selectedCurrency, isOverAllocated ? _kError : _kText),
                           _buildVerticalDivider(),
                           _buildSummaryStat("Unallocated", unallocated, _ctrl.selectedCurrency, unallocated > 0 ? _kWarning : _kMuted),
@@ -1102,7 +1126,7 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
                           onPressed: (_ctrl.isValidToSave && !_ctrl.isSaving && !_isSavingLocal && !_ctrl.isLoadingInvoices && !isOverAllocated) ? () async {
                             if (_ctrl.isSaving || _isSavingLocal) return;
 
-                            if (_ctrl.totalAllocated > _ctrl.totalReceived + 0.01) {
+                            if (_ctrl.totalAllocated > _ctrl.settledAmount + 0.01) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
                                   content: Text('Cannot save. Allocated amount exceeds received amount.'),
@@ -1129,6 +1153,10 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
                                             child: Column(
                                               children: [
                                                 _buildBreakdownRow('Amount Received', _ctrl.totalReceived, isBold: true),
+                                                if (_ctrl.tdsDeducted > 0) ...[
+                                                  const SizedBox(height: 8),
+                                                  _buildBreakdownRow('TDS Deducted', _ctrl.tdsDeducted),
+                                                ],
                                                 const Divider(height: 24, color: _kBorder),
                                                 _buildBreakdownRow('Allocated', _ctrl.totalAllocated),
                                                 const SizedBox(height: 8),

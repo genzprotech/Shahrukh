@@ -185,6 +185,10 @@ class PaymentDetailScreen extends StatelessWidget {
                         Expanded(child: _buildDetailField('Exchange Rate', payment.currency == 'INR' ? '1.0' : payment.exchangeRate.toString())),
                       ],
                     ),
+                    if (payment.tdsDeducted > 0) ...[
+                      const SizedBox(height: 24),
+                      _buildDetailField('TDS Deducted', '$sym ${fmt.format(payment.tdsDeducted)}'),
+                    ],
                   ],
                 ),
               ),
