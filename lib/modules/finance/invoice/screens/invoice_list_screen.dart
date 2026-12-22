@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -111,6 +112,31 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           );
                           if (res != null && res.files.isNotEmpty) {
                             setDialogState(() => pickedFileNames = res.files.map((f) => f.name).toList());
+                            if (uploadType == 'PDF') {
+                              try {
+                                final b64Files = res.files
+                                    .where((f) => f.bytes != null)
+                                    .map((f) => base64Encode(f.bytes!))
+                                    .toList();
+                                final resp = await FirebaseFunctions.instance
+                                    .httpsCallable('parseInvoicePdf')
+                                    .call({'files': b64Files});
+                                final parsed = Map<String, dynamic>.from(resp.data as Map);
+                                setDialogState(() {
+                                  if ((parsed['invoiceNumber'] ?? '').toString().isNotEmpty) invNoCtrl.text = parsed['invoiceNumber'].toString();
+                                  if ((parsed['invoiceDate'] ?? '').toString().isNotEmpty) dateCtrl.text = parsed['invoiceDate'].toString();
+                                  if ((parsed['customerName'] ?? '').toString().isNotEmpty) custCtrl.text = parsed['customerName'].toString();
+                                  if ((parsed['customerGstin'] ?? '').toString().isNotEmpty) gstinCtrl.text = parsed['customerGstin'].toString();
+                                  if ((parsed['placeOfSupply'] ?? '').toString().isNotEmpty) posCtrl.text = parsed['placeOfSupply'].toString();
+                                  if ((parsed['irn'] ?? '').toString().isNotEmpty) irnCtrl.text = parsed['irn'].toString();
+                                  if ((parsed['ackNo'] ?? '').toString().isNotEmpty) ackNoCtrl.text = parsed['ackNo'].toString();
+                                  if ((parsed['ewayBillNumber'] ?? '').toString().isNotEmpty) ewayCtrl.text = parsed['ewayBillNumber'].toString();
+                                  if ((parsed['transporterName'] ?? '').toString().isNotEmpty) transporterCtrl.text = parsed['transporterName'].toString();
+                                  if ((parsed['poNumber'] ?? '').toString().isNotEmpty) poNoCtrl.text = parsed['poNumber'].toString();
+                                  if ((parsed['totalValue'] ?? '').toString().isNotEmpty) totalCtrl.text = parsed['totalValue'].toString();
+                                });
+                              } catch (_) {}
+                            }
                           }
                         },
                         icon: const Icon(Icons.attach_file, size: 16),

@@ -1601,3 +1601,57 @@ export const resetPasswordWithOtp = onCall(async (request) => {
 
   return {ok: true};
 });
+
+export const parseInvoicePdf = onCall({cors: true}, async (request) => {
+  const files: string[] = Array.isArray(request.data?.files) ? request.data.files : [];
+  if (files.length === 0) {
+    throw new HttpsError("invalid-argument", "No PDF files provided");
+  }
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const pdfParse = require("pdf-parse");
+  let combinedText = "";
+  for (const b64 of files) {
+    const buf = Buffer.from(String(b64), "base64");
+    const parsed = await pdfParse(buf);
+    combinedText += "\n" + (parsed.text || "");
+  }
+
+  const pick = (re: RegExp) => {
+    const m = combinedText.match(re);
+    return m ? m[1].trim() : "";
+  };
+
+  const invoiceNumber = pick(/(?:Document No\.?|Invoice No\.?)\s*[:\-]?\s*([A-Z0-9\/\-]+)/i);
+  const rawDate = pick(/(?:Document Date|Invoice Date)\s*[:\-]?\s*(\d{2}[-\/.]\d{2}[-\/.]\d{4})/i);
+  let invoiceDate = "";
+  if (rawDate) {
+    const p = rawDate.split(/[-\/.]/);
+    if (p.length === 3) invoiceDate = `${p[2]}-${p[1]}-${p[0]}`;
+  }
+  const irn = pick(/IRN\s*[:\-]?\s*([a-f0-9]{32,64})/i);
+  const ackNo = pick(/Ack\.?\s*No\s*[:\-]?\s*(\d{10,20})/i);
+  const ewayBillNumber = pick(/E-?Way Bill No\s*[:\-]?\s*(\d{10,16})/i);
+  const placeOfSupply = pick(/Place of Supply\s*[:\-]?\s*([A-Z ]+?)(?:\n|Document|263|\d{6})/i);
+  const poNumber = pick(/PO No\s*[:-]+\s*([A-Z0-9\/\-]+)/i);
+  const transporter = pick(/Transporter\s*[:\-]?\s*[A-Z0-9]+\s*-\s*([^\n]+)/i);
+  const gstins = [...combinedText.matchAll(/\b(\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z\d]Z[A-Z\d])\b/g)].map((m) => m[1]);
+  const customerGstin = gstins.find((g) => g !== "27AAACM8022D1ZU") || "";
+  const recipientBlock = combinedText.match(/Recipient[\s\S]{0,120}?GSTIN\s*[:\-]?\s*[A-Z0-9]+\s*\n([^\n]+)/i);
+  const customerName = recipientBlock ? recipientBlock[1].trim() : "";
+  const valMatch = combinedText.match(/Value of Goods\s*[:\-]?\s*([\d,]+\.\d{2})/i);
+  const totalValue = valMatch ? valMatch[1].replace(/,/g, "") : "";
+
+  return {
+    invoiceNumber,
+    invoiceDate,
+    customerName,
+    customerGstin,
+    placeOfSupply,
+    irn,
+    ackNo,
+    ewayBillNumber,
+    transporterName: transporter,
+    poNumber,
+    totalValue,
+  };
+});
