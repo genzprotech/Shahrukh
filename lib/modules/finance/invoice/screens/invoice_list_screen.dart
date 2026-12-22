@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -8,6 +11,7 @@ import '../export_invoice/models/export_invoice_model.dart';
 import '../export_invoice/widgets/export_invoice_document_view.dart';
 import '../export_invoice/screens/export_invoice_screen.dart';
 import '../../payments_received/screens/record_payment_screen.dart';
+import '../../../reports/sales_report/excel_bulk_import_dialog.dart';
 
 String _formatCurrency(double amount) {
   return NumberFormat('#,##0.00', 'en_US').format(amount);
@@ -46,11 +50,14 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
     super.dispose();
   }
 
+  String _financialYear(DateTime date) {
+    final fyStart = date.month >= 4 ? date.year : date.year - 1;
+    return '$fyStart-${(fyStart + 1).toString().substring(2)}';
+  }
+
   void _showUploadInvoiceDialog(BuildContext context) {
     final invNoCtrl = TextEditingController();
-    final now = DateTime.now();
-    final fyStart = now.month >= 4 ? now.year : now.year - 1;
-    final fyCtrl = TextEditingController(text: '$fyStart-${(fyStart + 1).toString().substring(2)}');
+    final fyCtrl = TextEditingController(text: _financialYear(DateTime.now()));
     final dateCtrl = TextEditingController(text: DateTime.now().toIso8601String().split('T').first);
     final custCtrl = TextEditingController();
     final prodCtrl = TextEditingController();
@@ -59,10 +66,34 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
     final rateCtrl = TextEditingController(text: '0');
     final gstCtrl = TextEditingController(text: '0');
     final totalCtrl = TextEditingController(text: '0');
-    String uploadType = 'PDF';
+    final gstinCtrl = TextEditingController();
+    final posCtrl = TextEditingController();
+    final irnCtrl = TextEditingController();
+    final ackNoCtrl = TextEditingController();
+    final ewayCtrl = TextEditingController();
+    final lrCtrl = TextEditingController();
+    final transporterCtrl = TextEditingController();
+    final poNoCtrl = TextEditingController();
+    List<String> pickedFileNames = [];
+    Map<String, dynamic> lastParsed = {};
     bool historicalMode = true;
     bool saving = false;
+    bool parsing = false;
     String? validationError;
+    // Keys match the fields returned by the parseInvoicePdf function.
+    final parsedCtrls = {
+      'invoiceNumber': invNoCtrl,
+      'invoiceDate': dateCtrl,
+      'customerName': custCtrl,
+      'customerGstin': gstinCtrl,
+      'placeOfSupply': posCtrl,
+      'irn': irnCtrl,
+      'ackNo': ackNoCtrl,
+      'ewayBillNumber': ewayCtrl,
+      'transporterName': transporterCtrl,
+      'poNumber': poNoCtrl,
+      'totalValue': totalCtrl,
+    };
 
     showDialog(
       context: context,
@@ -76,18 +107,72 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      ChoiceChip(
-                        label: const Text('PDF Invoice'),
-                        selected: uploadType == 'PDF',
-                        onSelected: (_) => setDialogState(() => uploadType = 'PDF'),
-                      ),
-                      const SizedBox(width: 8),
-                      ChoiceChip(
+                      const ChoiceChip(label: Text('PDF Invoice'), selected: true),
+                      ActionChip(
                         label: const Text('Bulk Excel'),
-                        selected: uploadType == 'EXCEL',
-                        onSelected: (_) => setDialogState(() => uploadType = 'EXCEL'),
+                        onPressed: saving || parsing
+                            ? null
+                            : () {
+                                Navigator.of(ctx).pop();
+                                showExcelBulkImportDialog(context, companyId: widget.companyId);
+                              },
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: saving || parsing
+                            ? null
+                            : () async {
+                                final res = await FilePicker.platform.pickFiles(
+                                  type: FileType.custom,
+                                  allowedExtensions: ['pdf'],
+                                  allowMultiple: true,
+                                  withData: true,
+                                );
+                                if (res == null || res.files.isEmpty || !ctx.mounted) return;
+                                setDialogState(() {
+                                  pickedFileNames = res.files.map((f) => f.name).toList();
+                                  parsing = true;
+                                  validationError = null;
+                                });
+                                try {
+                                  final resp = await FirebaseFunctions.instance.httpsCallable('parseInvoicePdf').call({
+                                    'companyId': widget.companyId,
+                                    'files': res.files.where((f) => f.bytes != null).map((f) => base64Encode(f.bytes!)).toList(),
+                                  });
+                                  if (!ctx.mounted) return;
+                                  final parsed = Map<String, dynamic>.from(resp.data as Map);
+                                  final invoiceNumbers = List<String>.from(parsed['invoiceNumbers'] ?? const []);
+                                  setDialogState(() {
+                                    parsedCtrls.forEach((field, ctrl) {
+                                      final value = (parsed[field] ?? '').toString();
+                                      // Also clears values left over from a previously chosen PDF.
+                                      if (value.isNotEmpty || ctrl.text == lastParsed[field]) ctrl.text = value;
+                                    });
+                                    lastParsed = parsed;
+                                    final parsedDate = DateTime.tryParse((parsed['invoiceDate'] ?? '').toString());
+                                    if (parsedDate != null) fyCtrl.text = _financialYear(parsedDate);
+                                    if (invoiceNumbers.length > 1) {
+                                      validationError = 'These PDFs have different invoice numbers (${invoiceNumbers.join(', ')}). Check the details before saving.';
+                                    }
+                                  });
+                                } on FirebaseFunctionsException catch (e) {
+                                  if (ctx.mounted) setDialogState(() => validationError = 'PDF parse error: ${e.message ?? e.code}');
+                                } catch (e) {
+                                  if (ctx.mounted) setDialogState(() => validationError = 'PDF parse error: $e');
+                                } finally {
+                                  if (ctx.mounted) setDialogState(() => parsing = false);
+                                }
+                              },
+                        icon: const Icon(Icons.attach_file, size: 16),
+                        label: Text(parsing
+                            ? 'Reading PDF...'
+                            : pickedFileNames.isEmpty
+                                ? 'Choose File(s)'
+                                : '${pickedFileNames.length} file(s) selected'),
                       ),
                     ],
                   ),
@@ -133,6 +218,38 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                       Expanded(child: TextField(controller: totalCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Total *'))),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: gstinCtrl, decoration: const InputDecoration(labelText: 'Customer GSTIN'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: posCtrl, decoration: const InputDecoration(labelText: 'Place of Supply'))),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: irnCtrl, decoration: const InputDecoration(labelText: 'IRN'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: ackNoCtrl, decoration: const InputDecoration(labelText: 'Ack No'))),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: ewayCtrl, decoration: const InputDecoration(labelText: 'E-Way Bill No'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: lrCtrl, decoration: const InputDecoration(labelText: 'LR / Consignment No'))),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: transporterCtrl, decoration: const InputDecoration(labelText: 'Transporter'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: poNoCtrl, decoration: const InputDecoration(labelText: 'PO Number'))),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -140,7 +257,7 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
           actions: [
             TextButton(onPressed: saving ? null : () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
             ElevatedButton(
-              onPressed: saving
+              onPressed: saving || parsing
                   ? null
                   : () async {
                       final invNo = invNoCtrl.text.trim();
@@ -187,6 +304,17 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           'invoiceDate': dateCtrl.text.trim(),
                           'customerName': cust,
                           'billToName': cust,
+                          'billToGstin': gstinCtrl.text.trim(),
+                          'placeOfSupply': posCtrl.text.trim(),
+                          'irn': irnCtrl.text.trim(),
+                          'ackNo': ackNoCtrl.text.trim(),
+                          'ewayBillNumber': ewayCtrl.text.trim(),
+                          'poNumber': poNoCtrl.text.trim(),
+                          'transportDetails': {
+                            'lrNumber': lrCtrl.text.trim(),
+                            'transporterName': transporterCtrl.text.trim(),
+                          },
+                          'uploadedFileNames': pickedFileNames,
                           'items': [
                             {
                               'productName': prodCtrl.text.trim(),
@@ -205,7 +333,7 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           'amountOutstanding': grandTotal,
                           'inventoryPosted': false,
                           'isHistoricalImport': historicalMode,
-                          'uploadSource': uploadType,
+                          'uploadSource': 'PDF',
                           'isActive': true,
                           'isDeleted': false,
                           'createdAt': now,
