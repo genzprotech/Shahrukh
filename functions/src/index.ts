@@ -127,15 +127,13 @@ export const sendQuotationEmail = onCall({secrets: [gmailUser, gmailPass]}, asyn
   await historyRef.set({type: "quotation", recipient: to, cc: callableString(request.data?.cc), bcc: callableString(request.data?.bcc), status: "delivered", sentAt: admin.firestore.FieldValue.serverTimestamp(), attemptedAt, attachments: attachments.map((item) => item.filename)}, {merge: true});
   const company = await db.collection("companies").doc(companyId).get();
   const quoteRef = company.ref.collection("quotations").doc(quotationId);
-  {
-    const sentAt = new Date();
-    const next = nextQuotationReminderDate(sentAt);
-    const endAt = new Date(sentAt.getTime() + 30 * 86400000);
-    // Reminders are text-only. Base64 attachments (up to 8 MB) would exceed the
-    // 1 MiB Firestore document limit and fail after the email was already sent.
-    await company.ref.collection("email_queue").doc(`quotation_reminder_${quotationId}`).set({companyId, quotationId, kind: "quotation_reminder", toEmail: to, ccEmail: callableString(request.data?.cc), bccEmail: callableString(request.data?.bcc), subject, body, attachmentNames: attachments.map((item) => item.filename), initialSentAt: admin.firestore.Timestamp.fromDate(sentAt), scheduledAt: admin.firestore.Timestamp.fromDate(next), reminderEndAt: admin.firestore.Timestamp.fromDate(endAt), status: "pending", reminderCount: 0, createdAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
-    await quoteRef.set({emailStatus: "delivered", emailedAt: admin.firestore.Timestamp.fromDate(sentAt), reminderCycleStartedAt: admin.firestore.Timestamp.fromDate(sentAt), nextReminderAt: admin.firestore.Timestamp.fromDate(next), remindersStopped: false}, {merge: true});
-  }
+  const sentAt = new Date();
+  const next = nextQuotationReminderDate(sentAt);
+  const endAt = new Date(sentAt.getTime() + 30 * 86400000);
+  // Reminders are text-only. Base64 attachments (up to 8 MB) would exceed the
+  // 1 MiB Firestore document limit and fail after the email was already sent.
+  await company.ref.collection("email_queue").doc(`quotation_reminder_${quotationId}`).set({companyId, quotationId, kind: "quotation_reminder", toEmail: to, ccEmail: callableString(request.data?.cc), bccEmail: callableString(request.data?.bcc), subject, body, attachmentNames: attachments.map((item) => item.filename), initialSentAt: admin.firestore.Timestamp.fromDate(sentAt), scheduledAt: admin.firestore.Timestamp.fromDate(next), reminderEndAt: admin.firestore.Timestamp.fromDate(endAt), status: "pending", reminderCount: 0, createdAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
+  await quoteRef.set({emailStatus: "delivered", emailedAt: admin.firestore.Timestamp.fromDate(sentAt), reminderCycleStartedAt: admin.firestore.Timestamp.fromDate(sentAt), nextReminderAt: admin.firestore.Timestamp.fromDate(next), remindersStopped: false, reminderStopReason: null}, {merge: true});
   return {ok: true, historyId: historyRef.id, attachmentCount: attachments.length};
 });
 
@@ -233,14 +231,14 @@ export const processQuotationEmails = onSchedule({schedule: "every 15 minutes", 
           await queue.doc(`quotation_reminder_${callableString(data.quotationId)}`).set({
             companyId: company.id, quotationId: data.quotationId, kind: "quotation_reminder",
             toEmail: data.toEmail, ccEmail: data.ccEmail || "", bccEmail: data.bccEmail || "", subject: data.subject,
-            body: data.body, attachmentBase64: data.attachmentBase64, attachmentName: data.attachmentName,
+            body: data.body, attachmentBase64: data.attachmentBase64 || "", attachmentName: data.attachmentName || "",
             initialSentAt: admin.firestore.Timestamp.fromDate(sentAt), scheduledAt: admin.firestore.Timestamp.fromDate(next), reminderEndAt: admin.firestore.Timestamp.fromDate(endAt),
             status: "pending", createdAt: admin.firestore.FieldValue.serverTimestamp(), reminderCount: 0,
           }, {merge: true});
           await company.ref.collection("quotations").doc(callableString(data.quotationId)).set({
             emailStatus: "delivered", emailedAt: admin.firestore.Timestamp.fromDate(sentAt),
             reminderCycleStartedAt: admin.firestore.Timestamp.fromDate(sentAt),
-            nextReminderAt: admin.firestore.Timestamp.fromDate(next), remindersStopped: false,
+            nextReminderAt: admin.firestore.Timestamp.fromDate(next), remindersStopped: false, reminderStopReason: null,
           }, {merge: true});
         } else if (data.kind === "quotation_initial") {
           await company.ref.collection("quotations").doc(callableString(data.quotationId)).set({
