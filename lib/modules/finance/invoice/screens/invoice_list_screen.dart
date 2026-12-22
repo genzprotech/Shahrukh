@@ -71,6 +71,13 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
     final transporterCtrl = TextEditingController();
     final poNoCtrl = TextEditingController();
     List<String> pickedFileNames = [];
+    List<Map<String, dynamic>> parsedItems = [];
+    String billingAddress = '';
+    String shippingAddress = '';
+    String ackDate = '';
+    Map<String, dynamic>? existingInvoiceData;
+    String? existingInvoiceId;
+    bool updateExisting = true;
     String uploadType = 'PDF';
     bool historicalMode = true;
     bool saving = false;
@@ -137,8 +144,14 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                                   if ((parsed['poNumber'] ?? '').toString().isNotEmpty) poNoCtrl.text = parsed['poNumber'].toString();
                                   if ((parsed['totalValue'] ?? '').toString().isNotEmpty) totalCtrl.text = parsed['totalValue'].toString();
                                   final items = parsed['items'] as List?;
-                                  if (items != null && items.isNotEmpty) {
-                                    final first = Map<String, dynamic>.from(items.first as Map);
+                                  parsedItems = items != null
+                                      ? items.map((e) => Map<String, dynamic>.from(e as Map)).toList()
+                                      : [];
+                                  billingAddress = (parsed['billingAddress'] ?? '').toString();
+                                  shippingAddress = (parsed['shippingAddress'] ?? '').toString();
+                                  ackDate = (parsed['ackDate'] ?? '').toString();
+                                  if (parsedItems.isNotEmpty) {
+                                    final first = parsedItems.first;
                                     if ((first['description'] ?? '').toString().isNotEmpty) prodCtrl.text = first['description'].toString();
                                     if ((first['hsn'] ?? '').toString().isNotEmpty) hsnCtrl.text = first['hsn'].toString();
                                     if ((first['quantity'] ?? '').toString().isNotEmpty) qtyCtrl.text = first['quantity'].toString();
@@ -146,6 +159,33 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                                     if ((first['gstRate'] ?? '').toString().isNotEmpty) gstCtrl.text = first['gstRate'].toString();
                                   }
                                 });
+                                // Check if invoice already exists (exact or historical core number like 0523)
+                                final invNoCheck = invNoCtrl.text.trim();
+                                if (invNoCheck.isNotEmpty) {
+                                  final coreMatch = RegExp(r'(\d{3,6})').firstMatch(invNoCheck);
+                                  final coreNo = coreMatch != null ? coreMatch.group(1)! : invNoCheck;
+                                  final snap = await FirebaseFirestore.instance
+                                      .collection('companies')
+                                      .doc(widget.companyId)
+                                      .collection('tax_invoices')
+                                      .where('invoiceNumber', whereIn: [invNoCheck, coreNo])
+                                      .get();
+                                  if (snap.docs.isNotEmpty) {
+                                    final custFirst = custCtrl.text.trim().split(' ').first.toLowerCase();
+                                    final matched = snap.docs.firstWhere(
+                                      (d) =>
+                                          (d.data()['financialYear'] ?? '').toString() == fyCtrl.text.trim() ||
+                                          (custFirst.isNotEmpty &&
+                                              (d.data()['customerName'] ?? '').toString().toLowerCase().contains(custFirst)),
+                                      orElse: () => snap.docs.first,
+                                    );
+                                    setDialogState(() {
+                                      existingInvoiceId = matched.id;
+                                      existingInvoiceData = matched.data();
+                                      updateExisting = true;
+                                    });
+                                  }
+                                }
                               } catch (e) {
                                 setDialogState(() => validationError = 'PDF parse error: $e');
                               }
@@ -167,6 +207,199 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
                       child: Text(validationError!, style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w600)),
+                    ),
+                  if (existingInvoiceData != null)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        border: Border.all(color: Colors.amber.shade300),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.info_outline, size: 16, color: Colors.orange),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'Existing Invoice Detected: ${existingInvoiceData!['invoiceNumber']} (${existingInvoiceData!['customerName'] ?? ''})',
+                                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Existing: No ${existingInvoiceData!['invoiceNumber']} | Total ₹${existingInvoiceData!['totalAmount'] ?? 0} | Paid ₹${existingInvoiceData!['paidAmount'] ?? 0} | Items ${(existingInvoiceData!['items'] as List?)?.length ?? 0}',
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Extracted: No ${invNoCtrl.text} | Total ₹${totalCtrl.text} | Items ${parsedItems.length}',
+                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ],
+                          ),
+                          SwitchListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Update Existing Invoice (Preserve Payments & Reconcile Balance)', style: TextStyle(fontSize: 12)),
+                            value: updateExisting,
+                            onChanged: (v) => setDialogState(() => updateExisting = v),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (parsedItems.isNotEmpty)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade50,
+                        border: Border.all(color: Colors.grey.shade300),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text('Item Details (${parsedItems.length} items)', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+                              const Spacer(),
+                              TextButton.icon(
+                                onPressed: () => setDialogState(() {
+                                  parsedItems.add({
+                                    'description': '',
+                                    'hsn': '',
+                                    'quantity': 1,
+                                    'rate': 0,
+                                    'taxableAmount': 0,
+                                    'gstRate': 18,
+                                    'gstAmount': 0,
+                                    'total': 0,
+                                  });
+                                }),
+                                icon: const Icon(Icons.add, size: 14),
+                                label: const Text('Add Line Item', style: TextStyle(fontSize: 11)),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          ...parsedItems.asMap().entries.map((entry) {
+                            final idx = entry.key;
+                            final it = entry.value;
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    flex: 4,
+                                    child: TextFormField(
+                                      initialValue: (it['description'] ?? '').toString(),
+                                      style: const TextStyle(fontSize: 11),
+                                      decoration: const InputDecoration(labelText: 'Product / Description', isDense: true),
+                                      onChanged: (v) => it['description'] = v,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    flex: 2,
+                                    child: TextFormField(
+                                      initialValue: (it['hsn'] ?? '').toString(),
+                                      style: const TextStyle(fontSize: 11),
+                                      decoration: const InputDecoration(labelText: 'HSN', isDense: true),
+                                      onChanged: (v) => it['hsn'] = v,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: TextFormField(
+                                      initialValue: (it['quantity'] ?? 1).toString(),
+                                      style: const TextStyle(fontSize: 11),
+                                      keyboardType: TextInputType.number,
+                                      decoration: const InputDecoration(labelText: 'Qty', isDense: true),
+                                      onChanged: (v) {
+                                        final q = double.tryParse(v) ?? 0;
+                                        final r = ((it['rate'] ?? 0) as num).toDouble();
+                                        final g = ((it['gstRate'] ?? 18) as num).toDouble();
+                                        it['quantity'] = q;
+                                        it['taxableAmount'] = q * r;
+                                        it['gstAmount'] = (q * r * g) / 100;
+                                        it['total'] = (q * r) + ((q * r * g) / 100);
+                                        final sum = parsedItems.fold<double>(0, (s, e) => s + (((e['total'] ?? 0) as num).toDouble()));
+                                        setDialogState(() => totalCtrl.text = sum.toStringAsFixed(2));
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    flex: 2,
+                                    child: TextFormField(
+                                      initialValue: (it['rate'] ?? 0).toString(),
+                                      style: const TextStyle(fontSize: 11),
+                                      keyboardType: TextInputType.number,
+                                      decoration: const InputDecoration(labelText: 'Rate', isDense: true),
+                                      onChanged: (v) {
+                                        final r = double.tryParse(v) ?? 0;
+                                        final q = ((it['quantity'] ?? 1) as num).toDouble();
+                                        final g = ((it['gstRate'] ?? 18) as num).toDouble();
+                                        it['rate'] = r;
+                                        it['taxableAmount'] = q * r;
+                                        it['gstAmount'] = (q * r * g) / 100;
+                                        it['total'] = (q * r) + ((q * r * g) / 100);
+                                        final sum = parsedItems.fold<double>(0, (s, e) => s + (((e['total'] ?? 0) as num).toDouble()));
+                                        setDialogState(() => totalCtrl.text = sum.toStringAsFixed(2));
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: TextFormField(
+                                      initialValue: (it['gstRate'] ?? 18).toString(),
+                                      style: const TextStyle(fontSize: 11),
+                                      keyboardType: TextInputType.number,
+                                      decoration: const InputDecoration(labelText: 'GST%', isDense: true),
+                                      onChanged: (v) {
+                                        final g = double.tryParse(v) ?? 0;
+                                        final q = ((it['quantity'] ?? 1) as num).toDouble();
+                                        final r = ((it['rate'] ?? 0) as num).toDouble();
+                                        it['gstRate'] = g;
+                                        it['gstAmount'] = (q * r * g) / 100;
+                                        it['total'] = (q * r) + ((q * r * g) / 100);
+                                        final sum = parsedItems.fold<double>(0, (s, e) => s + (((e['total'] ?? 0) as num).toDouble()));
+                                        setDialogState(() => totalCtrl.text = sum.toStringAsFixed(2));
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  SizedBox(
+                                    width: 72,
+                                    child: Text('₹${((it['total'] ?? 0) as num).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.delete_outline, size: 16, color: Colors.red),
+                                    onPressed: () => setDialogState(() {
+                                      parsedItems.removeAt(idx);
+                                      final sum = parsedItems.fold<double>(0, (s, e) => s + (((e['total'] ?? 0) as num).toDouble()));
+                                      totalCtrl.text = sum.toStringAsFixed(2);
+                                    }),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+                        ],
+                      ),
                     ),
                   Row(
                     children: [
@@ -255,6 +488,71 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                       try {
                         final db = FirebaseFirestore.instance;
                         final companyRef = db.collection('companies').doc(widget.companyId);
+                        final qty = double.tryParse(qtyCtrl.text.trim()) ?? 1.0;
+                        final rate = double.tryParse(rateCtrl.text.trim()) ?? 0.0;
+                        final gst = double.tryParse(gstCtrl.text.trim()) ?? 0.0;
+                        final taxable = qty * rate;
+                        final grandTotal = double.tryParse(totalCtrl.text.trim()) ?? (taxable + gst);
+
+                        final mappedItems = parsedItems.isNotEmpty
+                            ? parsedItems.map((it) => {
+                                  'productName': (it['description'] ?? '').toString(),
+                                  'hsnCode': (it['hsn'] ?? '').toString(),
+                                  'quantity': (it['quantity'] as num?)?.toDouble() ?? 1.0,
+                                  'unitPrice': (it['rate'] as num?)?.toDouble() ?? 0.0,
+                                  'taxableValue': (it['taxableAmount'] as num?)?.toDouble() ?? 0.0,
+                                  'gstRate': (it['gstRate'] as num?)?.toDouble() ?? 18.0,
+                                  'gstAmount': (it['gstAmount'] as num?)?.toDouble() ?? 0.0,
+                                  'totalAmount': (it['total'] as num?)?.toDouble() ?? 0.0,
+                                  'trackInventory': !historicalMode,
+                                }).toList()
+                            : [
+                                {
+                                  'productName': prodCtrl.text.trim(),
+                                  'hsnCode': hsnCtrl.text.trim(),
+                                  'quantity': qty,
+                                  'unitPrice': rate,
+                                  'taxableValue': taxable,
+                                  'gstAmount': gst,
+                                  'totalAmount': grandTotal,
+                                  'trackInventory': !historicalMode,
+                                }
+                              ];
+
+                        if (existingInvoiceId != null && updateExisting) {
+                          final prevPaid = ((existingInvoiceData?['paidAmount'] ?? 0) as num).toDouble();
+                          final newBalance = (grandTotal - prevPaid) < 0 ? 0.0 : (grandTotal - prevPaid);
+                          final prevFiles = List<String>.from((existingInvoiceData?['uploadedFileNames'] as List?) ?? []);
+                          final mergedFiles = {...prevFiles, ...pickedFileNames}.toList();
+                          await companyRef.collection('tax_invoices').doc(existingInvoiceId).update({
+                            'invoiceNumber': invNo,
+                            'financialYear': fy,
+                            'invoiceDate': dateCtrl.text.trim(),
+                            'customerName': cust,
+                            'billToName': cust,
+                            'billToGstin': gstinCtrl.text.trim(),
+                            if (billingAddress.isNotEmpty) 'billToAddress': billingAddress,
+                            if (shippingAddress.isNotEmpty) 'shipToAddress': shippingAddress,
+                            'placeOfSupply': posCtrl.text.trim(),
+                            'irn': irnCtrl.text.trim(),
+                            'ackNo': ackNoCtrl.text.trim(),
+                            if (ackDate.isNotEmpty) 'ackDate': ackDate,
+                            'ewayBillNumber': ewayCtrl.text.trim(),
+                            'poNumber': poNoCtrl.text.trim(),
+                            'transportDetails': {
+                              'lrNumber': lrCtrl.text.trim(),
+                              'transporterName': transporterCtrl.text.trim(),
+                            },
+                            'uploadedFileNames': mergedFiles,
+                            'items': mappedItems,
+                            'totalAmount': grandTotal,
+                            'balanceAmount': newBalance,
+                            'updatedAt': FieldValue.serverTimestamp(),
+                          });
+                          if (ctx.mounted) Navigator.of(ctx).pop();
+                          return;
+                        }
+
                         final lockId = '${fy}_${invNo.replaceAll('/', '_')}';
                         final lockSnap = await companyRef.collection('invoice_number_locks').doc(lockId).get();
                         if (lockSnap.exists) {
@@ -264,12 +562,6 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           });
                           return;
                         }
-
-                        final qty = double.tryParse(qtyCtrl.text.trim()) ?? 1.0;
-                        final rate = double.tryParse(rateCtrl.text.trim()) ?? 0.0;
-                        final gst = double.tryParse(gstCtrl.text.trim()) ?? 0.0;
-                        final taxable = qty * rate;
-                        final grandTotal = double.tryParse(totalCtrl.text.trim()) ?? (taxable + gst);
 
                         final invRef = companyRef.collection('tax_invoices').doc();
                         final batch = db.batch();
@@ -286,9 +578,12 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           'customerName': cust,
                           'billToName': cust,
                           'billToGstin': gstinCtrl.text.trim(),
+                          if (billingAddress.isNotEmpty) 'billToAddress': billingAddress,
+                          if (shippingAddress.isNotEmpty) 'shipToAddress': shippingAddress,
                           'placeOfSupply': posCtrl.text.trim(),
                           'irn': irnCtrl.text.trim(),
                           'ackNo': ackNoCtrl.text.trim(),
+                          if (ackDate.isNotEmpty) 'ackDate': ackDate,
                           'ewayBillNumber': ewayCtrl.text.trim(),
                           'poNumber': poNoCtrl.text.trim(),
                           'transportDetails': {
@@ -296,18 +591,7 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                             'transporterName': transporterCtrl.text.trim(),
                           },
                           'uploadedFileNames': pickedFileNames,
-                          'items': [
-                            {
-                              'productName': prodCtrl.text.trim(),
-                              'hsnCode': hsnCtrl.text.trim(),
-                              'quantity': qty,
-                              'unitPrice': rate,
-                              'taxableValue': taxable,
-                              'gstAmount': gst,
-                              'totalAmount': grandTotal,
-                              'trackInventory': !historicalMode,
-                            }
-                          ],
+                          'items': mappedItems,
                           'totals': {'totalTaxable': taxable, 'totalGst': gst, 'grandTotal': grandTotal},
                           'paymentStatus': 'UNPAID',
                           'amountReceived': 0.0,

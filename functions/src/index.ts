@@ -1685,23 +1685,39 @@ export const parseInvoicePdf = onCall({cors: true}, async (request) => {
   const deliveryMatch = combinedText.match(/Place of Delivery\s*[:\-]?\s*([^\n]+)/i);
   const shippingAddress = deliveryMatch ? deliveryMatch[1].trim() : billingAddress;
 
-  // Extract line items from e-Invoice table
+  // Extract line items from e-Invoice table (with description before HSN)
   const items: Array<Record<string, unknown>> = [];
   const itemMatches = combinedText.matchAll(
-    /\b(\d{8})\s+(\d+(?:\.\d+)?)\s+(?:NOS|PCS|SET|KG|MTR|UNIT)\s+([\d,]+(?:\.\d+)?)\s+[\d,]+(?:\.\d+)?\s+([\d,]+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)/gi
+    /(?:^|\n)\d+\s*\n([\s\S]{3,220}?)\n(\d{8})\s+(\d+(?:\.\d+)?)\s+(?:NOS|PCS|SET|KG|MTR|UNIT)\s+([\d,]+(?:\.\d+)?)\s+[\d,]+(?:\.\d+)?\s+([\d,]+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)/gi
   );
   for (const m of itemMatches) {
-    const hsn = m[1];
-    const quantity = Number(m[2]);
-    const rate = Number(m[3].replace(/,/g, ""));
-    const taxableAmount = Number(m[4].replace(/,/g, ""));
-    const gstRate = Number(m[5]);
+    const rawDescription = m[1].replace(/\s+/g, " ").trim();
+    const description = rawDescription
+      .replace(/\bF\s+or\b/gi, "For")
+      .replace(/\bTransfor\s+mer\b/gi, "Transformer")
+      .replace(/\bMEMC\s+O\b/gi, "MEMCO")
+      .replace(/\bME\s+MCO\b/gi, "MEMCO")
+      .replace(/\bMem\s+co\b/gi, "MEMCO")
+      .replace(/\bMa\s+chine\b/gi, "Machine")
+      .replace(/\bMac\s+hine\b/gi, "Machine")
+      .replace(/\bPotentiomet\s+er\b/gi, "Potentiometer")
+      .replace(/\bWeldi\s+ng\b/gi, "Welding")
+      .replace(/\bInver\s+tech\b/gi, "Invertech")
+      .replace(/\b4\s+00\b/g, "400")
+      .replace(/\b450\s+0700145\b/g, "4500700145");
+    const hsn = m[2];
+    const quantity = Number(m[3]);
+    const rate = Number(m[4].replace(/,/g, ""));
+    const taxableAmount = Number(m[5].replace(/,/g, ""));
+    const gstRate = Number(m[6]);
     const gstAmt = Number(((taxableAmount * gstRate) / 100).toFixed(2));
     items.push({
-      description: `HSN ${hsn}`,
+      description: description || `HSN ${hsn}`,
+      rawDescription,
       hsn,
       quantity,
       rate,
+      basicValue: taxableAmount,
       taxableAmount,
       gstRate,
       gstAmount: gstAmt,
@@ -1711,9 +1727,11 @@ export const parseInvoicePdf = onCall({cors: true}, async (request) => {
 
   const basicValue = items.reduce((s, it) => s + Number(it.taxableAmount || 0), 0);
   const gstValue = items.reduce((s, it) => s + Number(it.gstAmount || 0), 0);
+  const itemsTotal = Number((basicValue + gstValue).toFixed(2));
   const valMatch = combinedText.match(/Value of Goods\s*[:\-]?\s*([\d,]+\.\d{2})/i);
   const totalFromEwb = valMatch ? Number(valMatch[1].replace(/,/g, "")) : 0;
-  const totalValue = totalFromEwb > 0 ? totalFromEwb : Number((basicValue + gstValue).toFixed(2));
+  const totalValue = totalFromEwb > 0 ? totalFromEwb : itemsTotal;
+  const otherCharges = totalValue > itemsTotal ? Number((totalValue - itemsTotal).toFixed(2)) : 0;
 
   return {
     invoiceNumber,
@@ -1732,6 +1750,7 @@ export const parseInvoicePdf = onCall({cors: true}, async (request) => {
     poNumber,
     basicValue: basicValue > 0 ? String(basicValue) : "",
     gstValue: gstValue > 0 ? String(gstValue) : "",
+    otherCharges: otherCharges > 0 ? String(otherCharges) : "0",
     totalValue: totalValue > 0 ? String(totalValue) : "",
     items,
     ocrUsed,
