@@ -292,21 +292,48 @@ class MicrosoftEmailApi {
     required String subject,
     required String body,
     required List<Map<String, dynamic>> attachments,
-  }) async {
-    validateAttachments(attachments);
+  }) => _sendDocument('/api/email/quotation', {
+    'companyId': companyId,
+    'quotationId': quotationId,
+    'to': to,
+    'cc': cc,
+    'bcc': bcc,
+    'subject': subject,
+    'body': body,
+    'attachments': attachments,
+  });
+
+  Future<Map<String, dynamic>> sendProforma({
+    required String companyId,
+    required String proformaId,
+    required String to,
+    required String cc,
+    required String bcc,
+    required String subject,
+    required String body,
+    required List<Map<String, dynamic>> attachments,
+  }) => _sendDocument('/api/email/proforma', {
+    'companyId': companyId,
+    'proformaId': proformaId,
+    'to': to,
+    'cc': cc,
+    'bcc': bcc,
+    'subject': subject,
+    'body': body,
+    'attachments': attachments,
+  });
+
+  Future<Map<String, dynamic>> _sendDocument(
+    String path,
+    Map<String, dynamic> payload,
+  ) async {
+    validateAttachments(
+      payload['attachments'] as List<Map<String, dynamic>>,
+    );
     final response = await _client.post(
-      _uri('/api/email/quotation'),
+      _uri(path),
       headers: await _headers(),
-      body: jsonEncode({
-        'companyId': companyId,
-        'quotationId': quotationId,
-        'to': to,
-        'cc': cc,
-        'bcc': bcc,
-        'subject': subject,
-        'body': body,
-        'attachments': attachments,
-      }),
+      body: jsonEncode(payload),
     );
     return _decode(response);
   }

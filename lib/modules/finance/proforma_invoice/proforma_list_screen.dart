@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:QUIK/modules/finance/proforma_invoice/proforma_screen.dart';
 import 'package:QUIK/modules/finance/proforma_invoice/proforma_invoice_pdf_generator.dart';
+import 'package:QUIK/modules/finance/proforma_invoice/proforma_mail.dart';
+import 'package:QUIK/modules/sales/quotations/quotation_mail_service.dart';
 
 
 // =========================================================
@@ -22,7 +24,7 @@ const Color _zErpPrimaryBlue = Color(0xFF2F6EA5);
 
 const double _proformaGridMinWidth = 1040;
 const double _proformaGridHorizontalPadding = 12;
-const double _proformaGridActionWidth = 48;
+const double _proformaGridActionWidth = 76;
 const int _proformaCustomerFlex = 34;
 const int _proformaStatusFlex = 10;
 const int _proformaItemsFlex = 19;
@@ -273,6 +275,8 @@ class _ProformaListScreenState extends State<ProformaListScreen> {
       newData['updatedAt'] = FieldValue.serverTimestamp();
       newData.remove('approvedAt');
       newData.remove('invoiceId');
+      newData.remove('emailStatus');
+      newData.remove('emailedAt');
 
       await FirebaseFirestore.instance
           .collection('companies')
@@ -541,6 +545,214 @@ class _ProformaListScreenState extends State<ProformaListScreen> {
     );
   }
 
+  Future<void> _openProformaEmailDialog(
+      String docId,
+      Map<String, dynamic> data,
+      ) async {
+    final companyRef = FirebaseFirestore.instance
+        .collection('companies')
+        .doc(widget.companyId);
+    final piNo = (data['proformaNumber'] ?? docId).toString();
+    final customerId = (data['customerId'] ?? '').toString().trim();
+    String email = (data['email'] ?? '').toString().trim();
+    String companyName = '';
+
+    try {
+      _showLoading(true);
+      final company = (await companyRef.get()).data() ?? {};
+      companyName =
+          (company['companyName'] ?? company['name'] ?? company['entityName'] ?? '')
+              .toString()
+              .trim();
+      if (email.isEmpty && customerId.isNotEmpty) {
+        final customer =
+        await companyRef.collection('customers').doc(customerId).get();
+        email = (customer.data()?['email'] ?? '').toString().trim();
+      }
+    } catch (e) {
+      _showSnack('Error preparing email: $e', isError: true);
+      return;
+    } finally {
+      _showLoading(false);
+    }
+    if (!mounted) return;
+
+    final mail = ProformaMail(
+      proformaNumber: piNo,
+      data: data,
+      companyName: companyName,
+    );
+    final toController = TextEditingController(text: email);
+    final ccController = TextEditingController();
+    final subjectController = TextEditingController(text: mail.subject);
+    final bodyController = TextEditingController(text: mail.body);
+    var sending = false;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text('Send Proforma Invoice $piNo'),
+          content: SizedBox(
+            width: 500,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: toController,
+                    decoration: const InputDecoration(
+                      labelText: 'To',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: ccController,
+                    decoration: const InputDecoration(
+                      labelText: 'Cc',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: subjectController,
+                    decoration: const InputDecoration(
+                      labelText: 'Subject',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: bodyController,
+                    minLines: 7,
+                    maxLines: 10,
+                    decoration: const InputDecoration(
+                      labelText: 'Message',
+                      alignLabelWithHint: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: sending ? null : () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: sending
+                  ? null
+                  : () async {
+                final to = toController.text.trim();
+                final cc = ccController.text.trim();
+                if (to.isEmpty || !to.contains('@')) {
+                  _showSnack('Enter a valid recipient email.', isError: true);
+                  return;
+                }
+                setDialogState(() => sending = true);
+                try {
+                  final rawItems = data['items'];
+                  final items = rawItems is List
+                      ? rawItems
+                      .whereType<Map>()
+                      .map(
+                        (item) => ProformaLocalItem.fromMap(
+                      Map<String, dynamic>.from(item),
+                    ),
+                  )
+                      .toList()
+                      : <ProformaLocalItem>[];
+                  final pdfBytes = await generateProformaPdf(
+                    {...data, 'id': docId},
+                    items,
+                  );
+                  final result = await MicrosoftEmailApi().sendProforma(
+                    companyId: widget.companyId,
+                    proformaId: docId,
+                    to: to,
+                    cc: cc,
+                    bcc: '',
+                    subject: subjectController.text.trim(),
+                    body: bodyController.text,
+                    attachments: [
+                      {
+                        'filename': 'Proforma_${piNo.replaceAll('/', '_')}.pdf',
+                        'contentType': 'application/pdf',
+                        'contentBase64':
+                        QuotationMailService.encodeAttachment(pdfBytes),
+                      },
+                    ],
+                  );
+                  if (result['ok'] != true) {
+                    throw StateError(
+                      'Email provider did not accept the message.',
+                    );
+                  }
+                } catch (e) {
+                  if (dialogContext.mounted) {
+                    setDialogState(() => sending = false);
+                  }
+                  _showSnack('Email could not be sent: $e', isError: true);
+                  return;
+                }
+
+                // The email is out, so a reminder failure must not look like a
+                // failed send and make the user send it twice.
+                if (dialogContext.mounted) Navigator.pop(dialogContext);
+                if (!mail.needsReminder) {
+                  _showSnack('Proforma email sent successfully.');
+                  return;
+                }
+                try {
+                  await QuotationMailService.queueRef(
+                    FirebaseFirestore.instance,
+                    widget.companyId,
+                  ).doc('proforma_reminder_$docId').set({
+                    'companyId': widget.companyId,
+                    'kind': 'proforma_reminder',
+                    'proformaId': docId,
+                    'proformaNumber': piNo,
+                    if (customerId.isNotEmpty) 'customerId': customerId,
+                    'customerName': mail.customerName,
+                    'mobile': (data['mobile'] ?? '').toString(),
+                    'toEmail': to,
+                    'ccEmail': cc,
+                    'bccEmail': '',
+                    'subject': mail.reminderSubject,
+                    'body': mail.reminderBody,
+                    'intervalDays': ProformaMail.reminderIntervalDays,
+                    'intervalHours': 0,
+                    'scheduledAt': Timestamp.fromDate(
+                      ProformaMail.nextReminderDate(DateTime.now()),
+                    ),
+                    'status': 'pending',
+                    'reminderCount': 0,
+                    'createdAt': FieldValue.serverTimestamp(),
+                  });
+                  _showSnack(
+                    'Proforma sent. A reminder will go out every '
+                        '${ProformaMail.reminderIntervalDays} days; stop it in '
+                        'Reminder Management.',
+                  );
+                } catch (e) {
+                  _showSnack(
+                    'Proforma sent, but the reminder could not be scheduled: $e',
+                    isError: true,
+                  );
+                }
+              },
+              child: Text(sending ? 'Sending...' : 'Send Email'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _openProformaPreview(
       String docId,
       Map<String, dynamic> data,
@@ -589,6 +801,9 @@ class _ProformaListScreenState extends State<ProformaListScreen> {
         break;
       case 'view_pdf':
         await _openProformaPreview(doc.id, data);
+        break;
+      case 'send_email':
+        await _openProformaEmailDialog(doc.id, data);
         break;
       case 'approve':
         final confirm = await _confirmAction(
@@ -1630,6 +1845,17 @@ class _EnterpriseProformaRowState extends State<_EnterpriseProformaRow> {
       );
     }
 
+    menuItems.add(
+      const PopupMenuItem(
+        value: 'send_email',
+        height: 32,
+        child: _ProformaMenuItem(
+          icon: Icons.email_outlined,
+          label: 'Send Email',
+        ),
+      ),
+    );
+
     if (statLw == 'draft' || statLw == 'sent') {
       menuItems.add(const PopupMenuDivider(height: 8));
       menuItems.add(
@@ -1917,24 +2143,39 @@ class _EnterpriseProformaRowState extends State<_EnterpriseProformaRow> {
               ),
               SizedBox(
                 width: _proformaGridActionWidth,
-                child: Center(
-                  child: PopupMenuButton<String>(
-                    padding: EdgeInsets.zero,
-                    tooltip: 'Actions',
-                    icon: Icon(
-                      Icons.more_vert,
-                      size: 16,
-                      color: _isHovered
-                          ? _zSlate600
-                          : _zSlate400.withValues(alpha: 0.62),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                      // Keeps the 28px width on touch devices, where the default is 48.
+                      style: IconButton.styleFrom(
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      tooltip: 'Send Email',
+                      icon: const Icon(Icons.email_outlined, size: 18),
+                      onPressed: () => widget.onAction('send_email'),
                     ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(4),
-                      side: const BorderSide(color: _zSlate200),
+                    PopupMenuButton<String>(
+                      padding: EdgeInsets.zero,
+                      tooltip: 'Actions',
+                      icon: Icon(
+                        Icons.more_vert,
+                        size: 16,
+                        color: _isHovered
+                            ? _zSlate600
+                            : _zSlate400.withValues(alpha: 0.62),
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(4),
+                        side: const BorderSide(color: _zSlate200),
+                      ),
+                      onSelected: widget.onAction,
+                      itemBuilder: (context) => _buildMenu(status),
                     ),
-                    onSelected: widget.onAction,
-                    itemBuilder: (context) => _buildMenu(status),
-                  ),
+                  ],
                 ),
               ),
             ],
