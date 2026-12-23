@@ -176,6 +176,13 @@ class MicrosoftEmailApi {
     return 'https://erp.memcoin.com';
   }
 
+  // Set only for the MEMCO production web build. Other workspace builds
+  // keep the existing Firebase reminder scheduling path.
+  static bool isOutlookFollowupWorkspace(String companyId) {
+    const memcoCompanyId = String.fromEnvironment('MEMCO_COMPANY_ID');
+    return memcoCompanyId.isNotEmpty && companyId == memcoCompanyId;
+  }
+
   final http.Client _client;
 
   Future<Map<String, String>> _headers() async {
@@ -322,6 +329,55 @@ class MicrosoftEmailApi {
     'body': body,
     'attachments': attachments,
   });
+
+  Future<Map<String, dynamic>> scheduleProformaReminder({
+    required String companyId,
+    required String proformaNumber,
+    required String to,
+    required String cc,
+    required String bcc,
+    required String subject,
+    required String body,
+    required int intervalDays,
+    required DateTime scheduledAt,
+  }) async {
+    final response = await _client.post(
+      _uri('/api/email/outlook-reminders/proforma'),
+      headers: await _headers(),
+      body: jsonEncode({
+        'companyId': companyId,
+        'proformaNumber': proformaNumber,
+        'to': to,
+        'cc': cc,
+        'bcc': bcc,
+        'subject': subject,
+        'body': body,
+        'intervalDays': intervalDays,
+        'scheduledAt': scheduledAt.millisecondsSinceEpoch,
+      }),
+    );
+    return _decode(response);
+  }
+
+  Future<Map<String, dynamic>> controlOutlookReminder({
+    required String companyId,
+    required String id,
+    required String action,
+    DateTime? scheduledAt,
+  }) async {
+    final response = await _client.post(
+      _uri('/api/email/outlook-reminders/control'),
+      headers: await _headers(),
+      body: jsonEncode({
+        'companyId': companyId,
+        'id': id,
+        'action': action,
+        if (scheduledAt != null)
+          'scheduledAt': scheduledAt.millisecondsSinceEpoch,
+      }),
+    );
+    return _decode(response);
+  }
 
   Future<Map<String, dynamic>> _sendDocument(
     String path,

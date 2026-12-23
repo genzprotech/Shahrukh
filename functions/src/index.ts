@@ -224,6 +224,12 @@ export const processQuotationEmails = onSchedule({schedule: "every 15 minutes", 
     const pending = await queue.where("status", "==", "pending").limit(100).get();
     for (const item of pending.docs) {
       const data = item.data();
+      // Outlook worker owns these MEMCO jobs. A stale browser must not
+      // cause delivery through Gmail. This also guards mirrored status rows.
+      const outlookCompany = (process.env.MEMCO_OUTLOOK_FOLLOWUPS_COMPANY_ID || "").trim();
+      if (outlookCompany && company.id === outlookCompany &&
+          (item.id.startsWith("outlook_") ||
+            ["proforma_reminder", "customer_greeting"].includes(callableString(data.kind)))) continue;
       const dueAt = quotationTimestampMillis(data.scheduledAt);
       if (dueAt && dueAt > Date.now()) continue;
       try {
@@ -299,7 +305,7 @@ export const processQuotationEmails = onSchedule({schedule: "every 15 minutes", 
             // existing one is left alone so a cancelled greeting stays cancelled.
             const toEmail = callableString(data.toEmail);
             const greetingRef = queue.doc(`customer_greeting_${encodeURIComponent(toEmail.toLowerCase())}`);
-            if (!(await greetingRef.get()).exists) {
+            if (company.id !== outlookCompany && !(await greetingRef.get()).exists) {
               const companyName = callableString(workspaceData.companyName || workspaceData.name || workspaceData.entityName);
               await greetingRef.set({
                 companyId: company.id,

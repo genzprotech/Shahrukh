@@ -90,8 +90,8 @@ async function stopReason(company, quotationId) {
 }
 
 class QuotationReminders {
-  constructor({db, graph, calendar, companyId, now = Date.now}) {
-    Object.assign(this, {db, graph, calendar, companyId, now});
+  constructor({db, graph, calendar, companyId, now = Date.now, onCompleted}) {
+    Object.assign(this, {db, graph, calendar, companyId, now, onCompleted});
     this.jobs = db.collection("server_secrets").doc("quotation_reminders").collection("jobs");
   }
 
@@ -173,6 +173,15 @@ class QuotationReminders {
         {nextReminderAt: nextAt, lastReminderAt: sentDate, remindersStopped: !next,
           reminderStopReason: next ? null : "period_completed"},
       );
+      if (!next && this.onCompleted) {
+        // Quotation delivery is already confirmed. A greeting setup failure
+        // must not mark the sent reply as failed or cause another reply.
+        try {
+          await this.onCompleted({companyId: job.companyId, to: job.to, completedAt: sentDate.getTime()});
+        } catch (error) {
+          console.error("Customer greeting setup needs review", {jobId: ref.id, code: error.code || "greeting_setup_failed"});
+        }
+      }
     } catch (error) {
       // Graph may have accepted a request before a timeout. Do not retry an uncertain send.
       await finish({state: "needs_review", nextAt: null, reason: error.code || "reminder_failed"},

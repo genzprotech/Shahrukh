@@ -654,6 +654,7 @@ class _ProformaListScreenState extends State<ProformaListScreen> {
                   return;
                 }
                 setDialogState(() => sending = true);
+                Map<String, dynamic> result = {};
                 try {
                   final rawItems = data['items'];
                   final items = rawItems is List
@@ -670,7 +671,7 @@ class _ProformaListScreenState extends State<ProformaListScreen> {
                     {...data, 'id': docId},
                     items,
                   );
-                  final result = await MicrosoftEmailApi().sendProforma(
+                  result = await MicrosoftEmailApi().sendProforma(
                     companyId: widget.companyId,
                     proformaId: docId,
                     to: to,
@@ -703,6 +704,23 @@ class _ProformaListScreenState extends State<ProformaListScreen> {
                 // The email is out, so a reminder failure must not look like a
                 // failed send and make the user send it twice.
                 if (dialogContext.mounted) Navigator.pop(dialogContext);
+                if (result['outlookRemindersManaged'] == true) {
+                  final warning = result['reminderWarning']?.toString();
+                  if (warning != null && warning.isNotEmpty) {
+                    _showSnack(warning, isError: true);
+                  } else {
+                    _showSnack(result['remindersScheduled'] == true
+                        ? 'Proforma sent. Outlook reminders scheduled every 2 days (except Sundays).'
+                        : 'Proforma sent. No new Outlook reminder was scheduled.');
+                  }
+                  return;
+                }
+                // In a MEMCO Outlook build, do not silently fall back to Gmail
+                // if an older backend responds or the Outlook worker is disabled.
+                if (MicrosoftEmailApi.isOutlookFollowupWorkspace(widget.companyId)) {
+                  _showSnack('Proforma sent. Outlook reminders are not enabled.', isError: true);
+                  return;
+                }
                 if (!mail.needsReminder) {
                   _showSnack('Proforma email sent successfully.');
                   return;
