@@ -60,6 +60,7 @@ test("worker rechecks for an order just before the Outlook reply", async () => {
   const now = Date.parse("2026-12-11T05:01:00Z");
   let linkedOrder = false;
   let graphSends = 0;
+  let greetings = 0;
   const record = {status: "Sent"};
   const quote = {get: async () => ({exists: true, data: () => record})};
   const job = {
@@ -86,10 +87,43 @@ test("worker rechecks for an order just before the Outlook reply", async () => {
     if (!reason) graphSends++;
     return {stopReason: reason};
   }};
-  const worker = new QuotationReminders({db, graph, calendar, companyId: "memco", now: () => now});
+  const worker = new QuotationReminders({db, graph, calendar, companyId: "memco", now: () => now, onCompleted: async () => { greetings++; }});
   await worker.process(ref);
   assert.equal(graphSends, 0);
+  assert.equal(greetings, 0);
   assert.equal(job.state, "stopped");
   assert.equal(record.reminderStopReason, "sales_order_recorded");
   assert.equal(job.nextAt, null);
+});
+
+test("only the final successfully accepted quotation follow-up triggers greeting enrollment", async () => {
+  const now = Date.parse("2027-01-05T05:01:00Z");
+  const record = {status: "Sent"};
+  const quote = {get: async () => ({exists: true, data: () => record})};
+  const job = {
+    companyId: "memco", quotationId: "quote-1", messageId: "offer-id", to: "buyer@example.com",
+    state: "pending", index: 3, nextAt: new Date(now), sentAt, cutoff,
+  };
+  const ref = {id: "job", get: async () => ({data: () => job})};
+  const company = {collection(name) {
+    if (name === "quotations") return {doc: () => quote};
+    return {where: () => ({limit: () => ({get: async () => ({empty: true})})})};
+  }};
+  const db = {
+    collection: (name) => ({doc: () => name === "companies" ? company : {collection: () => ({})}}),
+    runTransaction: async (action) => action({
+      get: (target) => target.get(),
+      update: (target, patch) => Object.assign(target === ref ? job : record, patch),
+    }),
+  };
+  const enrolled = [];
+  const graph = {async replyToOffer(companyId, messageId, to, body, beforeSend) {
+    return {stopReason: await beforeSend()};
+  }};
+  const worker = new QuotationReminders({db, graph, calendar, companyId: "memco", now: () => now,
+    onCompleted: async (event) => enrolled.push(event)});
+  await worker.process(ref);
+  await worker.process(ref);
+  assert.deepEqual(enrolled, [{companyId: "memco", to: "buyer@example.com", completedAt: now}]);
+  assert.equal(job.state, "completed");
 });
