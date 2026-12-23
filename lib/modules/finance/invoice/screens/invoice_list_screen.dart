@@ -10,6 +10,7 @@ import 'package:intl/intl.dart';
 import '../export_invoice/models/export_invoice_model.dart';
 import '../export_invoice/widgets/export_invoice_document_view.dart';
 import '../export_invoice/screens/export_invoice_screen.dart';
+import '../invoice_upload_helper.dart';
 import '../../payments_received/screens/record_payment_screen.dart';
 import '../../../reports/sales_report/excel_bulk_import_dialog.dart';
 
@@ -55,6 +56,29 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
     return '$fyStart-${(fyStart + 1).toString().substring(2)}';
   }
 
+  Future<DocumentSnapshot<Map<String, dynamic>>?> _findExistingInvoice({
+    required String invoiceNumber,
+    required String financialYear,
+    required String customerName,
+  }) async {
+    if (invoiceNumber.isEmpty) return null;
+    final serial = invoiceSerial(invoiceNumber);
+    final snap = await FirebaseFirestore.instance
+        .collection('companies')
+        .doc(widget.companyId)
+        .collection('tax_invoices')
+        .where('invoiceNumber', whereIn: {invoiceNumber, if (serial != null) serial}.toList())
+        .get();
+    final matches = snap.docs.where((d) => isSameInvoice(
+          d.data(),
+          invoiceNumber: invoiceNumber,
+          financialYear: financialYear,
+          customerName: customerName,
+        ));
+    // The full number wins over a match on the serial.
+    return matches.where((d) => d.data()['invoiceNumber'] == invoiceNumber).firstOrNull ?? matches.firstOrNull;
+  }
+
   void _showUploadInvoiceDialog(BuildContext context) {
     final invNoCtrl = TextEditingController();
     final fyCtrl = TextEditingController(text: _financialYear(DateTime.now()));
@@ -76,6 +100,10 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
     final poNoCtrl = TextEditingController();
     List<String> pickedFileNames = [];
     Map<String, dynamic> lastParsed = {};
+    List<Map<String, dynamic>> parsedItems = [];
+    double otherCharges = 0;
+    DocumentSnapshot<Map<String, dynamic>>? existingInvoice;
+    bool updateExisting = true;
     bool historicalMode = true;
     bool saving = false;
     bool parsing = false;
@@ -90,10 +118,18 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
       'irn': irnCtrl,
       'ackNo': ackNoCtrl,
       'ewayBillNumber': ewayCtrl,
+      'lrNumber': lrCtrl,
       'transporterName': transporterCtrl,
       'poNumber': poNoCtrl,
       'totalValue': totalCtrl,
     };
+    String parsedText(String field) => (lastParsed[field] ?? '').toString();
+    void updateTotalFromItems() => totalCtrl.text = (uploadItemsTotal(parsedItems) + otherCharges).toStringAsFixed(2);
+    Future<DocumentSnapshot<Map<String, dynamic>>?> findExistingInvoice() => _findExistingInvoice(
+          invoiceNumber: invNoCtrl.text.trim(),
+          financialYear: fyCtrl.text.trim(),
+          customerName: custCtrl.text.trim(),
+        );
 
     showDialog(
       context: context,
@@ -101,7 +137,7 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
         builder: (ctx, setDialogState) => AlertDialog(
           title: const Text('Upload Invoice (PDF / Bulk Excel)'),
           content: SizedBox(
-            width: 520,
+            width: 720,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -139,7 +175,10 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                                   validationError = null;
                                 });
                                 try {
-                                  final resp = await FirebaseFunctions.instance.httpsCallable('parseInvoicePdf').call({
+                                  final resp = await FirebaseFunctions.instance.httpsCallable(
+                                    'parseInvoicePdf',
+                                    options: HttpsCallableOptions(timeout: const Duration(seconds: 180)),
+                                  ).call({
                                     'companyId': widget.companyId,
                                     'files': res.files.where((f) => f.bytes != null).map((f) => base64Encode(f.bytes!)).toList(),
                                   });
@@ -153,12 +192,22 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                                       if (value.isNotEmpty || ctrl.text == lastParsed[field]) ctrl.text = value;
                                     });
                                     lastParsed = parsed;
+                                    parsedItems = [
+                                      for (final item in (parsed['items'] as List? ?? const [])) Map<String, dynamic>.from(item as Map),
+                                    ];
+                                    otherCharges = double.tryParse(parsedText('otherCharges')) ?? 0;
+                                    existingInvoice = null;
+                                    updateExisting = true;
                                     final parsedDate = DateTime.tryParse((parsed['invoiceDate'] ?? '').toString());
                                     if (parsedDate != null) fyCtrl.text = _financialYear(parsedDate);
                                     if (invoiceNumbers.length > 1) {
                                       validationError = 'These PDFs have different invoice numbers (${invoiceNumbers.join(', ')}). Check the details before saving.';
+                                    } else if (parsed['ocrUsed'] == true) {
+                                      validationError = 'This is a scanned PDF, so some details may be misread. Check them before saving.';
                                     }
                                   });
+                                  final found = await findExistingInvoice();
+                                  if (ctx.mounted) setDialogState(() => existingInvoice = found);
                                 } on FirebaseFunctionsException catch (e) {
                                   if (ctx.mounted) setDialogState(() => validationError = 'PDF parse error: ${e.message ?? e.code}');
                                 } catch (e) {
@@ -187,6 +236,18 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                       padding: const EdgeInsets.only(bottom: 8),
                       child: Text(validationError!, style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w600)),
                     ),
+                  if (existingInvoice != null)
+                    _buildExistingInvoiceNotice(
+                      existingInvoice!.data()!,
+                      updateExisting: updateExisting,
+                      onChanged: (v) => setDialogState(() => updateExisting = v),
+                    ),
+                  if (parsedItems.isNotEmpty)
+                    _buildUploadItems(
+                      parsedItems,
+                      otherCharges: otherCharges,
+                      onChanged: () => setDialogState(updateTotalFromItems),
+                    ),
                   Row(
                     children: [
                       Expanded(child: TextField(controller: invNoCtrl, decoration: const InputDecoration(labelText: 'Invoice Number *'))),
@@ -199,22 +260,26 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                   const SizedBox(height: 8),
                   TextField(controller: custCtrl, decoration: const InputDecoration(labelText: 'Customer Name *')),
                   const SizedBox(height: 8),
+                  if (parsedItems.isEmpty) ...[
+                    Row(
+                      children: [
+                        Expanded(flex: 2, child: TextField(controller: prodCtrl, decoration: const InputDecoration(labelText: 'Product / Description'))),
+                        const SizedBox(width: 8),
+                        Expanded(child: TextField(controller: hsnCtrl, decoration: const InputDecoration(labelText: 'HSN'))),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   Row(
                     children: [
-                      Expanded(flex: 2, child: TextField(controller: prodCtrl, decoration: const InputDecoration(labelText: 'Product / Description'))),
-                      const SizedBox(width: 8),
-                      Expanded(child: TextField(controller: hsnCtrl, decoration: const InputDecoration(labelText: 'HSN'))),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(child: TextField(controller: qtyCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Qty'))),
-                      const SizedBox(width: 8),
-                      Expanded(child: TextField(controller: rateCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Rate'))),
-                      const SizedBox(width: 8),
-                      Expanded(child: TextField(controller: gstCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'GST'))),
-                      const SizedBox(width: 8),
+                      if (parsedItems.isEmpty) ...[
+                        Expanded(child: TextField(controller: qtyCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Qty'))),
+                        const SizedBox(width: 8),
+                        Expanded(child: TextField(controller: rateCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Rate'))),
+                        const SizedBox(width: 8),
+                        Expanded(child: TextField(controller: gstCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'GST'))),
+                        const SizedBox(width: 8),
+                      ],
                       Expanded(child: TextField(controller: totalCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Total *'))),
                     ],
                   ),
@@ -274,6 +339,70 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                       try {
                         final db = FirebaseFirestore.instance;
                         final companyRef = db.collection('companies').doc(widget.companyId);
+                        final found = await findExistingInvoice();
+                        if (found?.id != existingInvoice?.id) {
+                          setDialogState(() {
+                            existingInvoice = found;
+                            updateExisting = true;
+                            saving = found == null;
+                            if (found != null) validationError = 'This invoice is already saved. Check the details below, then save again to update it.';
+                          });
+                          if (found != null) return;
+                        }
+
+                        final qty = double.tryParse(qtyCtrl.text.trim()) ?? 1.0;
+                        final rate = double.tryParse(rateCtrl.text.trim()) ?? 0.0;
+                        final gst = double.tryParse(gstCtrl.text.trim()) ?? 0.0;
+                        final taxable = qty * rate;
+                        final grandTotal = double.tryParse(totalCtrl.text.trim()) ?? (taxable + gst);
+                        final items = parsedItems.isNotEmpty
+                            ? uploadItemsToInvoiceItems(parsedItems, trackInventory: !historicalMode)
+                            : [
+                                {
+                                  'productName': prodCtrl.text.trim(),
+                                  'hsnCode': hsnCtrl.text.trim(),
+                                  'quantity': qty,
+                                  'unitPrice': rate,
+                                  'taxableValue': taxable,
+                                  'gstAmount': gst,
+                                  'totalAmount': grandTotal,
+                                  'trackInventory': !historicalMode,
+                                }
+                              ];
+
+                        if (existingInvoice != null && updateExisting) {
+                          await _updateExistingInvoice(
+                            existingInvoice!.reference,
+                            invoiceNumber: invNo,
+                            financialYear: fy,
+                            // Blank fields keep what is already saved.
+                            details: {
+                              'invoiceDate': dateCtrl.text.trim(),
+                              'billToName': cust,
+                              'billToGstin': gstinCtrl.text.trim(),
+                              'billToAddress': parsedText('billingAddress'),
+                              'shipToAddress': parsedText('shippingAddress'),
+                              'placeOfSupply': posCtrl.text.trim(),
+                              'irn': irnCtrl.text.trim(),
+                              'ackNo': ackNoCtrl.text.trim(),
+                              'ackDate': parsedText('ackDate'),
+                              'ewayBillNumber': ewayCtrl.text.trim(),
+                              'poNumber': poNoCtrl.text.trim(),
+                              'transportDetails.lrNumber': lrCtrl.text.trim(),
+                              'transportDetails.transporterName': transporterCtrl.text.trim(),
+                            }..removeWhere((_, value) => value.isEmpty),
+                            // Without items from the PDF, the saved items and amounts stay.
+                            items: parsedItems.isNotEmpty ? items : const [],
+                            grandTotal: grandTotal,
+                            fileNames: pickedFileNames,
+                          );
+                          if (ctx.mounted) Navigator.of(ctx).pop();
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Updated invoice $invNo ($fy)')));
+                          }
+                          return;
+                        }
+
                         final lockId = '${fy}_${invNo.replaceAll('/', '_')}';
                         final lockSnap = await companyRef.collection('invoice_number_locks').doc(lockId).get();
                         if (lockSnap.exists) {
@@ -283,12 +412,6 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           });
                           return;
                         }
-
-                        final qty = double.tryParse(qtyCtrl.text.trim()) ?? 1.0;
-                        final rate = double.tryParse(rateCtrl.text.trim()) ?? 0.0;
-                        final gst = double.tryParse(gstCtrl.text.trim()) ?? 0.0;
-                        final taxable = qty * rate;
-                        final grandTotal = double.tryParse(totalCtrl.text.trim()) ?? (taxable + gst);
 
                         final invRef = companyRef.collection('tax_invoices').doc();
                         final batch = db.batch();
@@ -305,9 +428,12 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           'customerName': cust,
                           'billToName': cust,
                           'billToGstin': gstinCtrl.text.trim(),
+                          'billToAddress': parsedText('billingAddress'),
+                          'shipToAddress': parsedText('shippingAddress'),
                           'placeOfSupply': posCtrl.text.trim(),
                           'irn': irnCtrl.text.trim(),
                           'ackNo': ackNoCtrl.text.trim(),
+                          'ackDate': parsedText('ackDate'),
                           'ewayBillNumber': ewayCtrl.text.trim(),
                           'poNumber': poNoCtrl.text.trim(),
                           'transportDetails': {
@@ -315,19 +441,8 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                             'transporterName': transporterCtrl.text.trim(),
                           },
                           'uploadedFileNames': pickedFileNames,
-                          'items': [
-                            {
-                              'productName': prodCtrl.text.trim(),
-                              'hsnCode': hsnCtrl.text.trim(),
-                              'quantity': qty,
-                              'unitPrice': rate,
-                              'taxableValue': taxable,
-                              'gstAmount': gst,
-                              'totalAmount': grandTotal,
-                              'trackInventory': !historicalMode,
-                            }
-                          ],
-                          'totals': {'totalTaxable': taxable, 'totalGst': gst, 'grandTotal': grandTotal},
+                          'items': items,
+                          'totals': uploadInvoiceTotals(items, grandTotal),
                           'paymentStatus': 'UNPAID',
                           'amountReceived': 0.0,
                           'amountOutstanding': grandTotal,
@@ -403,6 +518,200 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  /// Fills in a saved invoice from its PDF. Payments are never changed, and the
+  /// balance moves only by the difference between the old and new totals.
+  Future<void> _updateExistingInvoice(
+    DocumentReference<Map<String, dynamic>> invoiceRef, {
+    required String invoiceNumber,
+    required String financialYear,
+    required Map<String, dynamic> details,
+    required List<Map<String, dynamic>> items,
+    required double grandTotal,
+    required List<String> fileNames,
+  }) async {
+    final companyRef = FirebaseFirestore.instance.collection('companies').doc(widget.companyId);
+    final lockRef = companyRef.collection('invoice_number_locks').doc('${financialYear}_${invoiceNumber.replaceAll('/', '_')}');
+
+    await FirebaseFirestore.instance.runTransaction((transaction) async {
+      final snap = await transaction.get(invoiceRef);
+      final saved = snap.data();
+      if (saved == null) throw Exception('Invoice $invoiceNumber was not found.');
+      final numberChanged = saved['invoiceNumber'] != invoiceNumber;
+      final lockSnap = await transaction.get(lockRef);
+      if (numberChanged && lockSnap.exists && lockSnap.data()?['invoiceId'] != invoiceRef.id) {
+        throw Exception('Invoice number $invoiceNumber ($financialYear) is used by another invoice.');
+      }
+
+      final replaceItems = items.isNotEmpty && canReplaceUploadItems(saved);
+      final balance = balanceAfterNewTotal(saved, grandTotal);
+      final now = FieldValue.serverTimestamp();
+      final updated = {'updatedAt': now, 'updatedBy': widget.userUid};
+
+      transaction.update(invoiceRef, {
+        ...details,
+        'invoiceNumber': invoiceNumber,
+        if (fileNames.isNotEmpty) 'uploadedFileNames': FieldValue.arrayUnion(fileNames),
+        if (replaceItems) ...{
+          'items': items,
+          'totals': uploadInvoiceTotals(items, grandTotal),
+          'amountOutstanding': balance.outstanding,
+          'paymentStatus': balance.status,
+        },
+        ...updated,
+      });
+      if (replaceItems || numberChanged) {
+        transaction.set(companyRef.collection('outstanding_ledger').doc(invoiceRef.id), {
+          'invoiceId': invoiceRef.id,
+          'invoiceNumber': invoiceNumber,
+          if (details['invoiceDate'] != null) 'invoiceDate': details['invoiceDate'],
+          if (replaceItems) ...{
+            'totalAmount': grandTotal,
+            'baseTotalAmount': grandTotal,
+            'amountOutstanding': balance.outstanding,
+            'baseAmountOutstanding': balance.outstanding,
+            'status': balance.status,
+          },
+          ...updated,
+        }, SetOptions(merge: true));
+        transaction.set(companyRef.collection('outstanding').doc(invoiceRef.id), {
+          'invoiceId': invoiceRef.id,
+          'invoiceNumber': invoiceNumber,
+          if (replaceItems) ...{
+            'invoiceType': 'DOMESTIC',
+            'customerId': saved['customerId'] ?? '',
+            'customerName': saved['customerName'] ?? '',
+            'currency': 'INR',
+            'totalAmount': grandTotal,
+            'paidAmount': balance.received,
+            'outstandingAmount': balance.outstanding,
+            'status': balance.status,
+          },
+          ...updated,
+        }, SetOptions(merge: true));
+      }
+      if (!lockSnap.exists) {
+        transaction.set(lockRef, {
+          'invoiceNumber': invoiceNumber,
+          'financialYear': financialYear,
+          'invoiceId': invoiceRef.id,
+          'isActive': true,
+          'isDeleted': false,
+          'createdAt': now,
+          'createdBy': widget.userUid,
+        });
+      }
+    });
+  }
+
+  Widget _buildExistingInvoiceNotice(
+    Map<String, dynamic> saved, {
+    required bool updateExisting,
+    required ValueChanged<bool> onChanged,
+  }) {
+    final totals = saved['totals'];
+    final total = (totals is Map ? totals['grandTotal'] as num? : null)?.toDouble() ?? 0;
+    final received = (saved['amountReceived'] as num?)?.toDouble() ?? 0;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: Colors.amber.shade50,
+        border: Border.all(color: Colors.amber.shade300),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Already saved: ${saved['invoiceNumber']} • ${saved['customerName'] ?? ''}',
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+          ),
+          Text('Total ₹${_formatCurrency(total)} | Received ₹${_formatCurrency(received)}', style: const TextStyle(fontSize: 12)),
+          if (!canReplaceUploadItems(saved))
+            const Text('This invoice was created in the app, so its items and amounts will not change.', style: TextStyle(fontSize: 12)),
+          Row(
+            children: [
+              const Expanded(child: Text('Update this invoice and keep its payments')),
+              Switch(value: updateExisting, onChanged: onChanged),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUploadItems(
+    List<Map<String, dynamic>> items, {
+    required double otherCharges,
+    required VoidCallback onChanged,
+  }) {
+    Widget field(Map<String, dynamic> item, String key, String label, {int flex = 1, bool isNumber = false}) => Expanded(
+          flex: flex,
+          child: Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: TextFormField(
+              initialValue: (item[key] ?? '').toString(),
+              style: const TextStyle(fontSize: 12),
+              keyboardType: isNumber ? TextInputType.number : null,
+              decoration: InputDecoration(labelText: label, isDense: true),
+              onChanged: (v) {
+                if (!isNumber) {
+                  item[key] = v;
+                  return;
+                }
+                item[key] = double.tryParse(v.trim()) ?? 0;
+                recalculateUploadItem(item);
+                onChanged();
+              },
+            ),
+          ),
+        );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text('Items (${items.length})', style: const TextStyle(fontWeight: FontWeight.w600))),
+            TextButton.icon(
+              onPressed: () {
+                items.add({'description': '', 'hsn': '', 'quantity': 1, 'rate': 0, 'gstRate': 18});
+                recalculateUploadItem(items.last);
+                onChanged();
+              },
+              icon: const Icon(Icons.add, size: 16),
+              label: const Text('Add item'),
+            ),
+          ],
+        ),
+        for (final item in items)
+          Row(
+            key: ObjectKey(item),
+            children: [
+              field(item, 'description', 'Product / Description', flex: 4),
+              field(item, 'hsn', 'HSN', flex: 2),
+              field(item, 'quantity', 'Qty', isNumber: true),
+              field(item, 'rate', 'Rate', flex: 2, isNumber: true),
+              field(item, 'gstRate', 'GST %', isNumber: true),
+              Expanded(
+                flex: 2,
+                child: Text('₹${_formatCurrency((item['total'] as num).toDouble())}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              ),
+              IconButton(
+                icon: const Icon(Icons.delete_outline, size: 16, color: Colors.red),
+                onPressed: () {
+                  items.remove(item);
+                  onChanged();
+                },
+              ),
+            ],
+          ),
+        if (otherCharges > 0) Text('Other charges / rounding: ₹${_formatCurrency(otherCharges)}', style: const TextStyle(fontSize: 12)),
+        const SizedBox(height: 8),
+      ],
     );
   }
 

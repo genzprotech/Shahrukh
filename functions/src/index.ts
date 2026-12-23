@@ -5,6 +5,7 @@ import {onCall, HttpsError} from "firebase-functions/v2/https";
 import {onSchedule} from "firebase-functions/v2/scheduler";
 import {defineSecret} from "firebase-functions/params";
 import {createHash, randomBytes, timingSafeEqual} from "crypto";
+import {tmpdir} from "os";
 import {parseInvoicePdfText} from "./invoice_pdf_parser";
 
 const LOCAL_PROJECT_ID = "memco-erp-local";
@@ -1644,8 +1645,32 @@ export const resetPasswordWithOtp = onCall(async (request) => {
    ================= INVOICE PDF UPLOAD =====================
    ========================================================= */
 
+/**
+ * Reads the text of scanned pages.
+ * @param {Array<{data: Uint8Array}>} pages page images
+ * @return {Promise<string>}
+ */
+async function readScannedPages(
+  pages: Array<{data: Uint8Array}>,
+): Promise<string> {
+  const {createWorker} = await import("tesseract.js");
+  // Only the temp folder is writable in Cloud Functions.
+  const worker = await createWorker("eng", undefined, {cachePath: tmpdir()});
+  try {
+    let text = "";
+    for (const page of pages) {
+      const result = await worker.recognize(Buffer.from(page.data));
+      text += `\n${result.data.text}`;
+    }
+    return text.trim();
+  } finally {
+    await worker.terminate();
+  }
+}
+
 export const parseInvoicePdf = onCall(
-  {memory: "512MiB"},
+  // Reading scanned pages needs more memory and time than text PDFs.
+  {memory: "1GiB", timeoutSeconds: 180},
   async (request) => {
     if (!request.auth?.uid) {
       throw new HttpsError("unauthenticated", "Login required");
@@ -1684,10 +1709,21 @@ export const parseInvoicePdf = onCall(
     // Loaded here so the other functions do not pay for it on cold start.
     const {PDFParse} = await import("pdf-parse");
     const texts: string[] = [];
+    let ocrUsed = false;
     for (const file of files) {
       const parser = new PDFParse({data: Buffer.from(file, "base64")});
       try {
-        texts.push((await parser.getText({pageJoiner: ""})).text);
+        let text = (await parser.getText({pageJoiner: ""})).text;
+        if (text.trim().length < 50) {
+          // Each page takes several seconds, so read only the first ones.
+          const {pages} = await parser.getScreenshot({scale: 2, first: 5});
+          const scanned = await readScannedPages(pages);
+          if (scanned.length > text.trim().length) {
+            text = scanned;
+            ocrUsed = true;
+          }
+        }
+        texts.push(text);
       } catch (error) {
         throw new HttpsError(
           "invalid-argument",
@@ -1713,6 +1749,7 @@ export const parseInvoicePdf = onCall(
     return {
       ...parseInvoicePdfText(combinedText, companyGstin),
       invoiceNumbers: [...new Set(invoiceNumbers)],
+      ocrUsed,
     };
   },
 );
