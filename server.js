@@ -5,6 +5,7 @@ const path = require("path");
 const admin = require("firebase-admin");
 const {validateMailPayload} = require("./backend/email_payload");
 const {MicrosoftGraphService} = require("./backend/microsoft_graph");
+const {OutlookFollowups} = require("./backend/outlook_followups");
 const {QuotationReminders, holidayCalendar, cutoffFor, nextSlot} = require("./backend/quotation_reminders");
 
 function initializeFirebase() {
@@ -52,8 +53,8 @@ function assertLocalIsolation() {
   if (process.env.MICROSOFT_EMAIL_ALLOW_EXTERNAL === "true") {
     throw new Error("Local mode cannot enable external customer email delivery");
   }
-  if (process.env.QUOTATION_REMINDERS_ENABLED === "true") {
-    throw new Error("Local mode cannot enable quotation reminders");
+  if (["QUOTATION_REMINDERS_ENABLED", "PROFORMA_REMINDERS_ENABLED", "CUSTOMER_GREETING_EMAILS_ENABLED"].some((key) => process.env[key] === "true")) {
+    throw new Error("Local mode cannot enable customer reminders");
   }
 }
 
@@ -61,10 +62,16 @@ assertLocalIsolation();
 initializeFirebase();
 const db = admin.firestore();
 const graph = new MicrosoftGraphService({db});
+const proformaEnabled = process.env.PROFORMA_REMINDERS_ENABLED === "true";
+const greetingEnabled = process.env.CUSTOMER_GREETING_EMAILS_ENABLED === "true";
+const followups = proformaEnabled || greetingEnabled ? new OutlookFollowups({
+  db, graph, companyId: graph.memcoCompanyId, proformaEnabled, greetingEnabled,
+}) : null;
+if (greetingEnabled && !graph.reminderCompanyId) throw new Error("Customer greetings require Outlook quotation reminders.");
 function createReminderWorker() {
   if (process.env.QUOTATION_REMINDERS_ENABLED !== "true") return null;
   if (!graph.reminderCompanyId) throw new Error("Set MEMCO_COMPANY_ID before enabling quotation reminders.");
-  return new QuotationReminders({db, graph, companyId: graph.reminderCompanyId, calendar: holidayCalendar(process.env)});
+  return new QuotationReminders({db, graph, companyId: graph.reminderCompanyId, calendar: holidayCalendar(process.env), onCompleted: greetingEnabled ? (job) => followups.scheduleGreetings(job) : undefined});
 }
 const reminders = createReminderWorker();
 const app = express();
@@ -232,13 +239,53 @@ app.post("/api/email/proforma", authenticate, asyncRoute(async (req, res) => {
   const mail = validateMailPayload(req.body);
   const sentAt = Date.now();
   const {transactionId} = await sendAndLog({companyId, proformaId, uid: req.erpUser.uid, mail, kind: "proforma"});
+  let remindersScheduled = false;
+  let reminderWarning;
+  const outlookRemindersManaged = Boolean(proformaEnabled && followups?.companyId === companyId);
   try {
     await proforma.ref.update({emailStatus: "delivered", emailedAt: new Date(sentAt)});
   } catch (error) {
     // The email is already out, so do not report a failed send.
     console.error("Proforma email accepted but status update failed", {transactionId, code: error.code || "status_update_failed"});
   }
-  res.json({ok: true, transactionId});
+  if (outlookRemindersManaged) {
+    try {
+      remindersScheduled = await followups.scheduleProforma({proforma, mail, sentAt});
+    } catch (error) {
+      console.error("Proforma email accepted but Outlook reminder setup failed", {transactionId, code: error.code || "follow_up_setup_failed"});
+      reminderWarning = "Proforma sent. Outlook reminder setup failed. Review before retrying.";
+    }
+  }
+  res.json({ok: true, transactionId, outlookRemindersManaged, remindersScheduled, reminderWarning});
+}));
+
+// Manual proforma reminders must be linked to a real invoice in MEMCO.
+app.post("/api/email/outlook-reminders/proforma", authenticate, asyncRoute(async (req, res) => {
+  const companyId = stringValue(req.body.companyId);
+  if (!proformaEnabled || companyId !== followups?.companyId) return res.json({managed: false});
+  await assertMemcoAccess(req.erpUser.uid, companyId);
+  const number = stringValue(req.body.proformaNumber);
+  if (!number) throw Object.assign(new Error("Select a proforma invoice."), {status: 400});
+  const matches = await followups.company.collection("proforma_invoices")
+    .where("proformaNumber", "==", number).limit(2).get();
+  if (matches.size !== 1) throw Object.assign(new Error("Select a unique proforma invoice."), {status: 400});
+  const mail = validateMailPayload({...req.body, attachments: []});
+  await graph.assertSendAllowed(companyId, mail);
+  const intervalDays = Number(req.body.intervalDays);
+  const nextAt = Number(req.body.scheduledAt);
+  const scheduled = await followups.scheduleProforma({
+    proforma: matches.docs[0], mail, intervalDays, nextAt, manual: true,
+  });
+  if (!scheduled) throw Object.assign(new Error("Proforma is closed or an Outlook reminder already exists. Review Reminder Management."), {status: 409});
+  res.json({managed: true, scheduled: true});
+}));
+
+app.post("/api/email/outlook-reminders/control", authenticate, asyncRoute(async (req, res) => {
+  const companyId = stringValue(req.body.companyId);
+  await assertMemcoAccess(req.erpUser.uid, companyId);
+  if (!followups || followups.companyId !== companyId) throw Object.assign(new Error("Outlook follow-ups are disabled."), {status: 409});
+  await followups.control(stringValue(req.body.id), stringValue(req.body.action), req.body.scheduledAt);
+  res.json({ok: true});
 }));
 
 app.use("/api", (req, res) => res.status(404).json({error: "API route not found", code: "NOT_FOUND"}));
@@ -271,13 +318,18 @@ app.use((error, req, res, next) => {
 const PORT = process.env.PORT || 5000;
 if (require.main === module) {
   app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
-  if (reminders) {
+  if (reminders || followups) {
     let running = false;
     const tick = async () => {
       if (running) return;
       running = true;
       try {
-        await reminders.runDue();
+        // Handle the queues independently: a failed quotation scan must not
+        // prevent proforma and greeting processing.
+        const results = await Promise.allSettled([
+          reminders?.runDue(), followups?.runDue(),
+        ]);
+        for (const result of results) if (result.status === "rejected") throw result.reason;
       } catch (error) {
         console.error("Quotation reminder worker failed", {code: error.code || "worker_failed"});
       } finally {
