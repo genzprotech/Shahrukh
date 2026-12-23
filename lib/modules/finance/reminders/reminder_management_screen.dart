@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../sales/quotations/quotation_mail_service.dart';
 
 /// Finds the CRM customer behind a quotation, proforma or invoice, by id first
 /// and then by name.
@@ -73,7 +74,34 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
     }
   }
 
+  bool _isOutlook(String docId) => docId.startsWith('outlook_');
+
+  String _displayStatus(Map<String, dynamic> data) {
+    final status = (data['status'] ?? 'pending').toString();
+    return status.startsWith('outlook_') ? status.substring(8) : status;
+  }
+
+  Future<void> _controlOutlook(String docId, String action, {DateTime? date}) async {
+    try {
+      await MicrosoftEmailApi().controlOutlookReminder(
+        companyId: widget.companyId,
+        id: docId,
+        action: action,
+        scheduledAt: date,
+      );
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Reminder could not be updated: $e')),
+      );
+    }
+  }
+
   Future<void> _updateStatus(String docId, String status) async {
+    if (_isOutlook(docId)) {
+      await _controlOutlook(docId, status == 'pending' ? 'resume' :
+          status == 'paused' ? 'pause' : 'cancel');
+      return;
+    }
     await FirebaseFirestore.instance
         .collection('companies')
         .doc(widget.companyId)
@@ -93,6 +121,10 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
       lastDate: DateTime.now().add(const Duration(days: 365)),
     );
     if (picked == null) return;
+    if (_isOutlook(docId)) {
+      await _controlOutlook(docId, 'reschedule', date: picked);
+      return;
+    }
     await FirebaseFirestore.instance
         .collection('companies')
         .doc(widget.companyId)
@@ -363,6 +395,34 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                 if (toCtrl.text.trim().isEmpty) return;
                 final next = startDateTime;
                 final refNo = refCtrl.text.trim();
+                if (kind == 'proforma_reminder' &&
+                    MicrosoftEmailApi.isOutlookFollowupWorkspace(widget.companyId)) {
+                  try {
+                    if (intervalHours > 0) {
+                      throw StateError('Choose an interval of at least one day for Outlook.');
+                    }
+                    final result = await MicrosoftEmailApi().scheduleProformaReminder(
+                      companyId: widget.companyId,
+                      proformaNumber: refNo,
+                      to: toCtrl.text.trim(),
+                      cc: ccCtrl.text.trim(),
+                      bcc: bccCtrl.text.trim(),
+                      subject: subjectCtrl.text.trim(),
+                      body: 'Dear Customer,\n\nThis is a gentle reminder regarding $refNo.\n\n$_signature',
+                      intervalDays: intervalDays,
+                      scheduledAt: next,
+                    );
+                    if (result['managed'] != true || result['scheduled'] != true) {
+                      throw StateError('Outlook proforma reminders are not enabled.');
+                    }
+                    if (ctx.mounted) Navigator.of(ctx).pop();
+                  } catch (e) {
+                    if (ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(
+                      SnackBar(content: Text('Reminder could not be scheduled: $e')),
+                    );
+                  }
+                  return;
+                }
                 final quotationFollowUps = kind == 'quotation_reminder'
                     ? [
                         {
@@ -447,7 +507,7 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
             padding: const EdgeInsets.all(12),
             child: Wrap(
               spacing: 8,
-              children: ['all', 'pending', 'sent', 'failed', 'paused', 'completed']
+              children: ['all', 'pending', 'sent', 'failed', 'paused', 'completed', 'needs_review', 'cancelled']
                   .map((s) => ChoiceChip(
                         label: Text(s.toUpperCase()),
                         selected: _filter == s,
@@ -469,7 +529,7 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                 if (!snap.hasData) return const Center(child: CircularProgressIndicator());
                 final docs = snap.data!.docs.where((d) {
                   if (_filter == 'all') return true;
-                  return (d.data()['status'] ?? 'pending').toString() == _filter;
+                  return _displayStatus(d.data()) == _filter;
                 }).toList();
                 if (docs.isEmpty) return const Center(child: Text('No reminders found.'));
                 return ListView.separated(
@@ -479,13 +539,15 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                   itemBuilder: (context, idx) {
                     final doc = docs[idx];
                     final d = doc.data();
-                    final status = (d['status'] ?? 'pending').toString();
+                    final status = _displayStatus(d);
+                    final outlook = _isOutlook(doc.id);
+                    final canControl = !outlook || status == 'pending' || status == 'paused';
                     final kind = (d['kind'] ?? '').toString();
                     final to = (d['toEmail'] ?? '').toString();
                     final count = d['reminderCount'] ?? 0;
                     return Card(
                       child: ListTile(
-                        title: Text('$kind • $to'),
+                        title: Text('${outlook ? 'Outlook • ' : ''}$kind • $to'),
                         subtitle: Text('Status: $status | Sent: $count | Subject: ${d['subject'] ?? ''}'),
                         trailing: Wrap(
                           spacing: 4,
@@ -507,12 +569,12 @@ class _ReminderManagementScreenState extends State<ReminderManagementScreen> {
                               icon: const Icon(Icons.chat_outlined, color: Colors.green, size: 18),
                               onPressed: () => _openWhatsApp(d),
                             ),
-                            IconButton(
+                            if (canControl) IconButton(
                               tooltip: 'Reschedule',
                               icon: const Icon(Icons.calendar_today, size: 18),
                               onPressed: () => _reschedule(context, doc.id),
                             ),
-                            if (status != 'completed' && status != 'cancelled')
+                            if (canControl && status != 'completed' && status != 'cancelled')
                               IconButton(
                                 tooltip: 'Cancel',
                                 icon: const Icon(Icons.cancel_outlined, color: Colors.red),
